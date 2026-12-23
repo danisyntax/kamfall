@@ -34,6 +34,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSW
     /// "Check for Updates…" or turns on the daily check.
     var updates: UpdateController?
     let updateItem = NSMenuItem(title: "Check for Updates…", action: nil, keyEquivalent: "")
+    /// The last app other than Kamfall that was frontmost. Starting a task
+    /// hides our own windows and hands focus back to it, so the model sees
+    /// and acts on the real screen instead of Kamfall's main window.
+    var lastOtherApp: NSRunningApplication?
+    private var activationObserver: NSObjectProtocol?
+    private var steppedAsideForTask = false
+    private var restoreMainAfterTask = false
 
     /// Standard macOS main menu: App (About, Settings Cmd+, Quit Cmd+Q), File
     /// (Close Window Cmd+W, New Task Cmd+N), Edit, View, Window and Help.
@@ -121,6 +128,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSW
             self?.popover.performClose(nil)
             u?.menuAction()
         }
+        state.prepareForTask = { [weak self] in self?.stepAsideForTask() ?? false }
+        state.restoreAfterTask = { [weak self] in self?.restoreAfterTask() }
+        activationObserver = NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main
+        ) { [weak self] note in
+            guard let self,
+                  let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication,
+                  app.processIdentifier != ProcessInfo.processInfo.processIdentifier,
+                  !app.isTerminated else { return }
+            self.lastOtherApp = app
+        }
         updates = u
         installMenu()
         u.start()
@@ -183,8 +201,94 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSW
         refreshIndicator()
     }
 
+    /// Hide Kamfall's own windows before a task starts. The overlay panels
+    /// stay on screen; the main window/popover step out of the screenshot and
+    /// out of the path of the model's clicks. Returns true when something hid.
+    @discardableResult
+    func stepAsideForTask() -> Bool {
+        guard NSApp.isActive || mainWindow?.isKeyWindow == true || popover.isShown
+            || commandPanel?.isVisible == true else { return false }
+        var hid = false
+        restoreMainAfterTask = false
+        if popover.isShown {
+            popover.performClose(nil)
+            hid = true
+        }
+        if let p = commandPanel, p.isVisible {
+            p.close()
+            hid = true
+        }
+        if let w = mainWindow, w.isVisible {
+            w.orderOut(nil)
+            restoreMainAfterTask = true
+            hid = true
+        }
+        for name in ["history", "settings", "disclosure", "onboarding"] {
+            if let w = windows[name], w.isVisible {
+                w.orderOut(nil)
+                hid = true
+            }
+        }
+        guard hid else { return false }
+        steppedAsideForTask = true
+        let me = ProcessInfo.processInfo.processIdentifier
+        if let other = lastOtherApp, !other.isTerminated {
+            other.activate(options: [])
+        } else if let under = appBeneathOwnWindows(), under.processIdentifier != me {
+            under.activate(options: [])
+        } else if NSApp.isActive {
+            NSApp.deactivate()
+        }
+        // Let AppKit hand key status to the other app before a fresh frame
+        // reports who is frontmost; otherwise the brain context still says
+        // Kamfall for the first turn.
+        let deadline = Date().addingTimeInterval(0.2)
+        while Date() < deadline {
+            if let front = NSWorkspace.shared.frontmostApplication, front.processIdentifier != me { break }
+            usleep(15_000)
+        }
+        if NSApp.isActive && NSWorkspace.shared.frontmostApplication?.processIdentifier == me {
+            NSApp.deactivate()
+        }
+        return true
+    }
+
+    /// The app whose normal window sits directly behind Kamfall's (the app
+    /// the user was just using, or the one visible once our window hides).
+    private func appBeneathOwnWindows() -> NSRunningApplication? {
+        guard let info = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements],
+                                                     kCGNullWindowID) as? [[String: Any]] else { return nil }
+        let me = ProcessInfo.processInfo.processIdentifier
+        let skip: Set<String> = ["Window Server", "WindowServer", "Dock", "Control Center", "SystemUIServer",
+                                 "Spotlight", "Notification Center"]
+        for w in info {
+            guard (w[kCGWindowLayer as String] as? Int) == 0,
+                  let pid = w[kCGWindowOwnerPID as String] as? pid_t, pid != me,
+                  let alpha = (w[kCGWindowAlpha as String] as? NSNumber)?.doubleValue, alpha > 0.05,
+                  let b = w[kCGWindowBounds as String] as? [String: CGFloat] else { continue }
+            let owner = w[kCGWindowOwnerName as String] as? String ?? ""
+            if skip.contains(owner) { continue }
+            if (b["Width"] ?? 0) < 80 || (b["Height"] ?? 0) < 60 { continue }
+            if let app = NSRunningApplication(processIdentifier: pid), !app.isTerminated { return app }
+        }
+        return nil
+    }
+
+    /// Bring the main window back once the task that hid it has ended.
+    func restoreAfterTask() {
+        guard steppedAsideForTask else { return }
+        steppedAsideForTask = false
+        guard restoreMainAfterTask else { return }
+        restoreMainAfterTask = false
+        showMainWindow()
+    }
+
     /// The dedicated main window (created on launch and reopened from the Dock).
     func showMainWindow() {
+        if !NSApp.isActive, let front = NSWorkspace.shared.frontmostApplication,
+           front.processIdentifier != ProcessInfo.processInfo.processIdentifier, !front.isTerminated {
+            lastOtherApp = front
+        }
         if let w = mainWindow {
             w.makeKeyAndOrderFront(nil)
             NSApp.activate(ignoringOtherApps: true)
@@ -519,8 +623,8 @@ enum AppWindows {
         w.title = "Kamfall"
         w.titlebarAppearsTransparent = true
         w.titleVisibility = .hidden
-        w.setContentSize(NSSize(width: 820, height: 640))
-        w.minSize = NSSize(width: 680, height: 520)
+        w.setContentSize(NSSize(width: 720, height: 580))
+        w.minSize = NSSize(width: 640, height: 540)
         w.isRestorable = false
         return w
     }
@@ -567,8 +671,8 @@ enum AppWindows {
             // Quiet chrome like the mock: no visible title, content runs under the bar.
             w.titleVisibility = .hidden
             w.titlebarAppearsTransparent = true
-            w.minSize = name == "settings" ? NSSize(width: 760, height: 560) : NSSize(width: 660, height: 440)
-            w.setContentSize(name == "settings" ? NSSize(width: 860, height: 620) : NSSize(width: 780, height: 520))
+            w.minSize = name == "settings" ? NSSize(width: 720, height: 520) : NSSize(width: 640, height: 420)
+            w.setContentSize(name == "settings" ? NSSize(width: 820, height: 580) : NSSize(width: 760, height: 500))
         }
         return w
     }

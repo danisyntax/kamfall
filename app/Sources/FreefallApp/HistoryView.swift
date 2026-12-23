@@ -44,8 +44,9 @@ struct HistoryView: View {
                     }
                 }
             }
+            .listStyle(.sidebar)
             .searchable(text: $query, placement: .sidebar, prompt: "Search tasks")
-            .navigationSplitViewColumnWidth(230)
+            .navigationSplitViewColumnWidth(min: 220, ideal: 248, max: 320)
         } detail: {
             if let t = Self.detailTask(from: state.tasks, matching: query, selection: selection) {
                 detail(t)
@@ -54,7 +55,8 @@ struct HistoryView: View {
             }
         }
         .tint(P.canopy)
-        .frame(width: 780, height: 520)
+        .frame(minWidth: 640, minHeight: 420)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
         .onAppear {
             if selection == nil { selection = Self.detailTask(from: state.tasks, matching: query, selection: nil)?.id }
         }
@@ -64,13 +66,14 @@ struct HistoryView: View {
         HStack(spacing: 8) {
             StepGlyph(status: t.state == "active" ? .active : t.landed ? .done : .failed)
             VStack(alignment: .leading, spacing: 1) {
-                Text(t.title).font(T.body).lineLimit(1)
+                Text(t.title).font(T.callout).foregroundStyle(P.ink).lineLimit(1).truncationMode(.tail)
                 Text(t.started.formatted(date: .omitted, time: .shortened)).font(T.caption).foregroundStyle(P.ink3)
             }
-            Spacer()
+            Spacer(minLength: 6)
             Text(formatDuration(t.duration)).font(T.mono.monospacedDigit()).foregroundStyle(P.ink3)
+                .fixedSize()
         }
-        .frame(height: 34)
+        .padding(.vertical, 2)
         .accessibilityElement(children: .combine)
     }
 
@@ -78,14 +81,14 @@ struct HistoryView: View {
         let scale = max(1, t.steps.map(\.totalMs).max() ?? 1)
         let waited = t.steps.compactMap(\.waitedMs).reduce(0, +)
         return ScrollView {
-            VStack(alignment: .leading, spacing: 14) {
-                VStack(alignment: .leading, spacing: 4) {
-                    Text(t.title).font(T.title).foregroundStyle(P.ink)
+            VStack(alignment: .leading, spacing: 12) {
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(t.title).font(.system(size: 14, weight: .semibold)).foregroundStyle(P.ink)
                     Text(meta(t, waited: waited)).font(T.caption).foregroundStyle(P.ink2)
                 }
                 if !t.notes.isEmpty {
-                    Text(t.notes.joined(separator: " ")).font(T.body).foregroundStyle(P.ink2)
-                        .padding(12).frame(maxWidth: .infinity, alignment: .leading)
+                    Text(t.notes.joined(separator: " ")).font(T.callout).foregroundStyle(P.ink2)
+                        .padding(10).frame(maxWidth: .infinity, alignment: .leading)
                         .background(RoundedRectangle(cornerRadius: Theme.Radius.card).fill(P.surfaceSunken))
                 }
                 legend
@@ -109,7 +112,7 @@ struct HistoryView: View {
                     }.buttonStyle(SecondaryButton())
                 }
             }
-            .padding(20)
+            .padding(16)
             .frame(maxWidth: .infinity, alignment: .leading)
         }
         .background(P.surface)
@@ -128,7 +131,7 @@ struct HistoryView: View {
     static let clockColors: [Color] = [P.ink3, P.ink3.opacity(0.5), P.canopy, P.canopyHi.opacity(0.6), P.sky, P.sky.opacity(0.45)]
 
     var legend: some View {
-        HStack(spacing: 12) {
+        HStack(spacing: 10) {
             ForEach(0..<6) { i in
                 HStack(spacing: 4) {
                     RoundedRectangle(cornerRadius: 2).fill(Self.clockColors[i]).frame(width: 8, height: 8)
@@ -145,16 +148,16 @@ struct HistoryView: View {
 
     func actionRow(_ n: Int, _ s: Step, scale: Double) -> some View {
         let values = [s.see, s.send, s.think, s.act, s.app, s.check].map { $0 ?? 0 }
-        let width: Double = 230
+        let width: Double = 140
         return HStack(spacing: 10) {
-            Text("\(n)").font(T.mono).foregroundStyle(P.ink3).frame(width: 16, alignment: .leading)
-            VStack(alignment: .leading, spacing: 2) {
-                Text(s.line).font(T.mono).foregroundStyle(P.ink).lineLimit(1)
+            Text("\(n)").font(T.mono.monospacedDigit()).foregroundStyle(P.ink3).frame(width: 16, alignment: .leading)
+            VStack(alignment: .leading, spacing: 1) {
+                Text(s.line).font(T.mono).foregroundStyle(P.ink).lineLimit(1).truncationMode(.middle)
                 Text(s.text).font(T.caption).foregroundStyle(P.ink3).lineLimit(1)
             }
-            .frame(width: 170, alignment: .leading)
+            .frame(minWidth: 160, maxWidth: .infinity, alignment: .leading)
             Image(systemName: s.ok ? "checkmark" : "xmark").font(.system(size: 9, weight: .bold)).foregroundStyle(s.ok ? P.canopy : P.cutaway)
-            VStack(alignment: .leading, spacing: 2) {
+            VStack(alignment: .leading, spacing: 1) {
                 HStack(spacing: 1) {
                     ForEach(0..<6) { i in
                         let w = max(0, values[i] / scale * width)
@@ -171,17 +174,16 @@ struct HistoryView: View {
                         }
                     }
                 }
-                .frame(width: width, height: 10, alignment: .leading)
+                .frame(width: width, height: 9, alignment: .leading)
                 if let waited = s.waitedMs, waited > 0 {
-                    Text(String(format: "waited %.1f s for you", waited / 1000)).font(.system(size: 9.5)).foregroundStyle(P.hold)
+                    Text(String(format: "waited %.1f s for you", waited / 1000)).font(.system(size: 9)).foregroundStyle(P.hold)
                 }
             }
             .help(zip(Self.clockNames, values).map { "\($0) \(Int($1)) ms" }.joined(separator: "  "))
-            Spacer()
             Text(String(format: "%.2f s", s.totalMs / 1000)).font(T.monoStrong.monospacedDigit()).foregroundStyle(P.ink)
-                .fixedSize().frame(width: 58, alignment: .trailing)
+                .fixedSize().frame(width: 54, alignment: .trailing)
         }
-        .padding(.vertical, 9)
+        .padding(.vertical, 7)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("Action \(n), \(s.text), \(String(format: "%.1f", s.totalMs / 1000)) seconds: think \(Int(s.think ?? 0)) milliseconds, act \(Int(s.act ?? 0))")
     }

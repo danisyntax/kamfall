@@ -230,6 +230,9 @@ class Config:
     max_tokens: int = 600
     frames_per_turn: int = 1
     app_response_timeout_s: float = 1.5
+    # An `open` can take several seconds (cold app launch): wait longer for
+    # the screen to show the opened app before the next planner turn.
+    open_response_timeout_s: float = 6.0
     coordinate_space: str = "auto"  # how the planner writes X Y: auto (per provider) | pixels | norm1000
     # Planner reliability (Settings > Advanced). Model response and connection
     # timeouts are enforced per provider request; transient retries and the

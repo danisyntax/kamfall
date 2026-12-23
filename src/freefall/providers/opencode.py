@@ -34,7 +34,7 @@ import httpx
 
 from ..config import _is_loopback
 from ..redact import redact
-from ._http import USER_AGENT, sse_json
+from ._http import USER_AGENT, _origin, client as http_client, sse_json
 from .base import Delta, Frame, Message, ProviderError, StreamTiming, ToolSpec
 
 DEFAULT_BASES = {
@@ -144,14 +144,13 @@ async def fetch_models(
     timeout: httpx.Timeout | None = None,
     headers: dict[str, str] | None = None,
 ) -> list[dict[str, Any]]:
-    """GET the documented model list. Raises ProviderError with status."""
+    """GET the documented model list using the pooled keep-alive client so TLS
+    sessions are reused across warm-up and turns. Raises ProviderError with status."""
     url = models_endpoint(base_url)
     try:
-        trust = not _is_loopback(urlsplit(url).hostname)
-        async with httpx.AsyncClient(
-            timeout=timeout or httpx.Timeout(15.0), trust_env=trust, headers=headers or {}
-        ) as c:
-            resp = await c.get(url)
+        c = http_client(_origin(url))
+        req_timeout = timeout or httpx.Timeout(15.0)
+        resp = await c.get(url, headers=headers or {}, timeout=req_timeout)
     except httpx.HTTPError as exc:
         raise ProviderError(f"could not reach {urlsplit(url).host}: {type(exc).__name__}") from exc
     if resp.status_code >= 400:
@@ -226,6 +225,17 @@ class OpenCodeProvider:
     # ----------------------------------------------------------- capabilities
     def headers(self) -> dict[str, str]:
         return _headers(self._key, self.session_id, self.custom_headers)
+
+    async def warm(self) -> None:
+        """Warm the pooled TLS connection and model catalog cache on session
+        start (no screen data, no prompt, no completion request). Failures are
+        ignored here; the first task turn reports real errors."""
+        if not self.base_url:
+            return
+        try:
+            await self.catalog()
+        except ProviderError:
+            pass
 
     async def catalog(self) -> list[dict[str, Any]]:
         if self._catalog is not None:

@@ -4,6 +4,15 @@
 
 First standalone Kamfall release, forked from Freefall 0.3.0 (MIT).
 
+### Runtime & responsiveness patch (2026-12-23)
+- **Instant local commands (OpenSky-inspired):** Added `switch to / go to / bring up / focus <app>` (guarded against tab/page/UI targets and URLs), `open up <app>`, `hey kamfall` / `kamfall` prefixes, `reopen closed tab` (`cmd+shift+t`), `address bar` (`cmd+l`), `reset zoom` (`cmd+0`), `scroll to top` (`cmd+up`), and `scroll to bottom` (`cmd+down`), plus instant `close` / `quit "<frontmost app>"` (`cmd+q`).
+- **OpenCode latency:** Reused the pooled keep-alive `httpx.AsyncClient` in `opencode.fetch_models()` and added `OpenCodeProvider.warm()` + `WARM_VENDORS` registration for `opencode`, `opencode-go`, `opencode-zen`, and `opencode-compatible` so TLS and model catalogs warm up before turn 1.
+- **Focus handoff & open timing:** Kamfall steps its own windows aside before sending a task, forces an immediate `client.state` publish on handoff and frame arrival, waits for opened apps to present a stable frontmost window (`waitForOpenReady` + `open_response_timeout_s = 6.0`), and keeps focus in the opened app on clean `done` in Drive/Background instead of jumping back to Kamfall.
+- **Reliable Pause / Resume / Stop:** Fixed own-UI click filtering (`ClientSession.pointHitsOwnUI`), ignored stale `active` records from prior sessions, added Pause to the overlay pill, clamped confirmation countdowns to 3–10 s, and fixed `Stop` to reset the overlay cleanly to idle instead of a yellow paused pill.
+- **UI clarity & scaling:** Simplified `MainWindowView` with a non-shape-shifting `Start` button and explicit `Working` / `Paused` action banners (`Pause` / `Resume` / `Clear`), fixed disabled button contrast and `"Background"` segment truncation, widened the History sidebar with flexible action rows, and aligned Settings segmented pickers and login-item notes.
+- **Diagnostics:** Replaced generic `"command failed or denied"` stop reasons with verb + error/verdict reason (never including typed text) and added safe stderr confirmation/command outcome diagnostics.
+- **Tests:** Added `tests/test_runtime_fixes.py`, `app/Tests/FreefallAppTests/AutomationControlsTests.swift`, and `app/Tests/FreefallClientTests/SecureFieldRetryTests.swift`.
+
 ### Automation & safety
 - Added at-most-once action ledger with `action_id` scoped to `(task_id, turn, index)` and structured action outcomes.
 - Added cumulative snapshot detection to `StreamGuard` alongside replay/reorder/restart protection.

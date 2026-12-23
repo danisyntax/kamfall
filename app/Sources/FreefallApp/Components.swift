@@ -40,14 +40,17 @@ struct ModeSegments: View {
                 let disabled = m == .drive && !driveAllowed
                 Button { if !disabled { mode = m } } label: {
                     Text(m.title)
-                        .font(.system(size: 12, weight: mode == m ? .semibold : .regular))
-                        .foregroundStyle(disabled ? P.ink3 : P.ink)
+                        .font(.system(size: 11.5, weight: mode == m ? .semibold : .regular))
+                        .foregroundStyle(disabled ? P.ink3.opacity(0.55) : (mode == m ? P.ink : P.ink2))
+                        .lineLimit(1)
+                        .fixedSize(horizontal: true, vertical: false)
+                        .padding(.horizontal, 10)
                         .frame(maxWidth: .infinity)
                         .frame(height: 24)
                         .background {
                             if mode == m {
                                 RoundedRectangle(cornerRadius: Theme.Radius.segment).fill(P.surface)
-                                    .shadow(color: .black.opacity(0.08), radius: 1.5, y: 1)
+                                    .shadow(color: .black.opacity(0.10), radius: 1.5, y: 1)
                             }
                         }
                         .contentShape(Rectangle())
@@ -124,19 +127,29 @@ struct SectionHeader: View {
 }
 
 struct PrimaryButton: ButtonStyle {
+    @Environment(\.isEnabled) private var enabled
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
             .font(.system(size: 12.5, weight: .semibold))
-            .foregroundStyle(.white)
-            .padding(.horizontal, 12)
+            .foregroundStyle(enabled ? Color.white : P.ink3)
+            .padding(.horizontal, 14)
             .frame(height: 28)
-            .background(RoundedRectangle(cornerRadius: Theme.Radius.button)
-                .fill(LinearGradient(colors: [P.canopyHi, configuration.isPressed ? P.canopyDeep : P.canopy], startPoint: .top, endPoint: .bottom)))
-            .shadow(color: P.canopy.opacity(0.35), radius: 4, y: 2)
+            .background {
+                if enabled {
+                    RoundedRectangle(cornerRadius: Theme.Radius.button)
+                        .fill(LinearGradient(colors: [P.canopyHi, configuration.isPressed ? P.canopyDeep : P.canopy],
+                                             startPoint: .top, endPoint: .bottom))
+                } else {
+                    RoundedRectangle(cornerRadius: Theme.Radius.button)
+                        .fill(P.ink.opacity(0.08))
+                }
+            }
+            .shadow(color: P.canopy.opacity(enabled ? 0.25 : 0), radius: 3, y: 1.5)
     }
 }
 
 struct SecondaryButton: ButtonStyle {
+    @Environment(\.isEnabled) private var enabled
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
             .font(.system(size: 12.5, weight: .medium))
@@ -145,14 +158,16 @@ struct SecondaryButton: ButtonStyle {
             .frame(height: 28)
             .background(RoundedRectangle(cornerRadius: Theme.Radius.button).fill(P.surface))
             .overlay(RoundedRectangle(cornerRadius: Theme.Radius.button).stroke(P.hairlineStrong, lineWidth: 0.5))
-            .opacity(configuration.isPressed ? 0.7 : 1)
+            .opacity(enabled ? (configuration.isPressed ? 0.7 : 1) : 0.42)
     }
 }
 
 struct LinkButton: ButtonStyle {
+    @Environment(\.isEnabled) private var enabled
     var color: Color = P.ink2
     func makeBody(configuration: Configuration) -> some View {
-        configuration.label.font(T.callout).foregroundStyle(color).opacity(configuration.isPressed ? 0.6 : 1)
+        configuration.label.font(T.callout).foregroundStyle(color)
+            .opacity(enabled ? (configuration.isPressed ? 0.6 : 1) : 0.4)
     }
 }
 

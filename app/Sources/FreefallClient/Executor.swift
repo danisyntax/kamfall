@@ -731,6 +731,8 @@ public final class Executor {
 
     /// Opens the app (NSWorkspace) or the folder (in Finder). `activate`:
     /// bring it forward (drive); background opens without taking focus.
+    /// In Drive, waits briefly for the new app to be frontmost with a stable
+    /// window, so the next screenshot is the app rather than the old screen.
     /// Returns an error string or nil. Replaceable in tests.
     public var performOpen: (OpenTarget, Bool) -> String? = { target, activate in
         let ws = NSWorkspace.shared
@@ -738,34 +740,83 @@ public final class Executor {
         cfg.activates = activate
         let done = DispatchSemaphore(value: 0)
         var failed = false
+        var openedApp: NSRunningApplication?
+        let before = activate ? Set(ws.runningApplications.map(\.processIdentifier)) : []
+        let completion: (NSRunningApplication?, Error?) -> Void = { app, e in
+            openedApp = app
+            failed = e != nil
+            done.signal()
+        }
         switch target {
         case .link(let url, let browser):
             if let browser {
-                ws.open([url], withApplicationAt: browser, configuration: cfg) { _, e in
-                    failed = e != nil
-                    done.signal()
-                }
+                ws.open([url], withApplicationAt: browser, configuration: cfg, completionHandler: completion)
             } else {
-                ws.open(url, configuration: cfg) { _, e in
-                    failed = e != nil
-                    done.signal()
-                }
+                ws.open(url, configuration: cfg, completionHandler: completion)
             }
         case .app(let path):
-            ws.openApplication(at: URL(fileURLWithPath: path), configuration: cfg) { _, e in
-                failed = e != nil
-                done.signal()
-            }
+            ws.openApplication(at: URL(fileURLWithPath: path), configuration: cfg, completionHandler: completion)
         case .folder(let path):
             // Finder, never the folder's default handler: a folder only ever shows in Finder.
             guard let finder = ws.urlForApplication(withBundleIdentifier: "com.apple.finder") else { return "open_failed" }
-            ws.open([URL(fileURLWithPath: path, isDirectory: true)], withApplicationAt: finder, configuration: cfg) { _, e in
-                failed = e != nil
-                done.signal()
-            }
+            ws.open([URL(fileURLWithPath: path, isDirectory: true)], withApplicationAt: finder, configuration: cfg,
+                    completionHandler: completion)
         }
         if done.wait(timeout: .now() + 5) == .timedOut { return "open_timeout" }
-        return failed ? "open_failed" : nil
+        if failed { return "open_failed" }
+        if activate, let app = openedApp, !app.isTerminated {
+            let wasRunning = before.contains(app.processIdentifier)
+            Executor.waitForOpenReady(app, target: target, wasRunning: wasRunning)
+        }
+        return nil
+    }
+
+    /// Wait (bounded) for an app opened in Drive to be frontmost with a
+    /// normal on-screen window. A cold launch gets a short stable-window
+    /// check so its splash/loading frames settle before the next model turn.
+    /// Best effort: successes, failures and timeouts all return normally.
+    static func waitForOpenReady(_ app: NSRunningApplication, target: OpenTarget, wasRunning: Bool,
+                                 timeout: TimeInterval = 6.0, stableFor: TimeInterval? = nil) {
+        let pid = app.processIdentifier
+        let deadline = Date().addingTimeInterval(timeout)
+        let needStable = stableFor ?? (wasRunning ? 0 : 0.3)
+        var last: CGRect?
+        var since: Date?
+        while Date() < deadline {
+            let front = NSWorkspace.shared.frontmostApplication?.processIdentifier == pid
+            if front, let b = windowBounds(pid: pid) {
+                if needStable <= 0 { return }
+                if let last, last.equalTo(b) {
+                    if let since, Date().timeIntervalSince(since) >= needStable { return }
+                } else {
+                    last = b
+                    since = Date()
+                }
+            } else {
+                last = nil
+                since = nil
+            }
+            usleep(40_000)
+        }
+    }
+
+    /// Bounds of the largest normal on-screen window of `pid` (Quartz points).
+    static func windowBounds(pid: pid_t) -> CGRect? {
+        guard let info = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] else {
+            return nil
+        }
+        var best: CGRect?
+        for w in info {
+            guard let owner = w[kCGWindowOwnerPID as String] as? pid_t, owner == pid,
+                  (w[kCGWindowLayer as String] as? Int) == 0,
+                  let b = w[kCGWindowBounds as String] as? [String: CGFloat] else { continue }
+            let alpha = (w[kCGWindowAlpha as String] as? NSNumber)?.doubleValue ?? 1
+            guard alpha > 0.05 else { continue }
+            let r = CGRect(x: b["X"] ?? 0, y: b["Y"] ?? 0, width: b["Width"] ?? 0, height: b["Height"] ?? 0)
+            guard r.width >= 80, r.height >= 60 else { continue }
+            if best == nil || r.width * r.height > best!.width * best!.height { best = r }
+        }
+        return best
     }
 
     /// Set by the session. Missing capture identity must never select a default browser.
@@ -852,7 +903,8 @@ public final class Executor {
             }
         }
         var observed = ["open": kind]
-        if mode == .drive, case .app(let path) = target, let pid = runningPID(path),
+        if mode == .drive, case .app(let path) = target,
+           let pid = runningPID(path) ?? waitRunning(path),
            let app = NSRunningApplication(processIdentifier: pid), app.bundleURL?.path == path {
             observed["opened_app"] = app.localizedName
         }
@@ -1035,8 +1087,24 @@ public final class Executor {
         let lastSecure = pid.map { p in lastFocused.map { $0.pid == p && $0.isSecure } ?? false } ?? false
         return Self.secureOrUnread(pid: pid, lastSecure: lastSecure, read: { p in
             SecureFieldMask.enableManualAccessibility(pid: p)  // Electron apps list their fields only then
-            return SecureFieldMask.focusedField(.app(p), Self.focusAX)
+            return Self.focusedWithRetry { SecureFieldMask.focusedField(.app(p), Self.focusAX) }
         }, pageClean: { SecureFieldMask.checkRememberedPage($0) == .clean })
+    }
+
+    /// A single busy app (Finder right after cmd+F, an Electron field just
+    /// focused) can answer a focused-element read with a transient AX error.
+    /// Retry only `unknown` a couple of times; a real secure field or a
+    /// persistent unreadable state still fails closed.
+    static func focusedWithRetry(_ read: () -> SecureFieldMask.FocusedField,
+                                 sleep: (useconds_t) -> Void = { usleep($0) }) -> SecureFieldMask.FocusedField {
+        let first = read()
+        guard first == .unknown else { return first }
+        for delay: useconds_t in [40_000, 80_000] {
+            sleep(delay)
+            let next = read()
+            if next != .unknown { return next }
+        }
+        return .unknown
     }
 
     /// The capture's AX reads with the executor's longer timeout (0.2 s):

@@ -107,6 +107,9 @@ public final class BuddyModel: ObservableObject, @unchecked Sendable {
     /// Global frame of the visible pill (for click routing), set by the view.
     public var pillRect: CGRect?
     public var onStop: (() -> Void)?
+    /// Pause the running plan from the overlay pill (the app wires this to
+    /// AppState.pauseAutomation; the CLI leaves it nil).
+    public var onPause: (() -> Void)?
     public var onConfirm: ((String, Bool) -> Void)?
 
     var flight: Flight?

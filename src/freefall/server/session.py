@@ -54,7 +54,7 @@ MODES = {"dry-run", "background", "drive", "guide"}
 GUIDE_HISTORY = 6  # earlier question/answer pairs a Guide follow-up sees
 # Planners with a local process to start before the first request (Codex's
 # app-server). HTTP providers already reuse one pooled connection.
-WARM_VENDORS = {"chatgpt", "codex"}
+WARM_VENDORS = {"chatgpt", "codex", "opencode", "opencode-go", "opencode-zen", "opencode-compatible"}
 TASK_HISTORY = 6  # earlier requests and how they ended, for follow-ups ("that game", "under that")
 HISTORY_TTL_S = 30 * 60  # an earlier task is context for half an hour
 MAX_MEMORY_CHARS = 2000
@@ -1022,6 +1022,7 @@ class Session:
                 max_tokens=cfg.max_tokens,
                 frames_per_turn=cfg.frames_per_turn,
                 app_response_timeout_s=cfg.app_response_timeout_s,
+                open_response_timeout_s=cfg.open_response_timeout_s,
                 model_timeout_s=cfg.model_timeout_s,
                 max_transient_retries=cfg.max_transient_retries,
                 max_no_progress=cfg.max_no_progress,
@@ -1402,7 +1403,7 @@ class Session:
                     else (
                         "guide_mode"
                         if failed and b.cfg.guide
-                        else "blocked by the safety gate"
+                        else failed[0].extra.get("verdict_reason") or "blocked by the safety gate"
                         if failed
                         else "stopped"
                     )

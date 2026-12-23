@@ -611,6 +611,26 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate, @
         watchdog = t
     }
 
+    /// Ask for one fresh screenshot right now (e.g. right after our own UI
+    /// window stepped aside), without waiting for the next stream frame or
+    /// heartbeat. Runs on the capture queue; ignored while region masking.
+    func captureNow() {
+        queue.async { [weak self] in
+            guard let self, !self.stopped, !self.snapshotPending, !self.regionPending else { return }
+            self.snapshotPending = true
+            let generation = self.filterGeneration
+            let asked = self.clock.now()
+            self.snapshot(self.configuration(for: self.display)) { [weak self] pb in
+                guard let self else { return }
+                self.queue.async {
+                    self.snapshotPending = false
+                    guard let pb, !self.stopped, self.filterGeneration == generation else { return }
+                    self.process(pb, status: nil, displayTime: nil, captured: asked)
+                }
+            }
+        }
+    }
+
     /// One picture from the stream or a quiet-stream snapshot. `status` nil:
     /// a complete frame.
     func process(_ pb: CVPixelBuffer, status: SCFrameStatus?, displayTime: UInt64?, captured: Double?) {

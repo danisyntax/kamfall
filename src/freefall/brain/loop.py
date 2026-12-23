@@ -230,6 +230,7 @@ class BrainConfig:
     max_tokens: int = 600
     frames_per_turn: int = 1
     app_response_timeout_s: float = 1.5
+    open_response_timeout_s: float = 6.0
     # Reliability controls (Settings > Advanced / config.py).
     model_timeout_s: float = 120.0
     max_transient_retries: int = 2
@@ -1729,6 +1730,7 @@ class Brain:
                 cmd, self._resend_verdict(cmd, self._secure_focus_asks(cmd, await assessment), sends)
             )
         timing.extra["verdict"] = verdict.action
+        timing.extra["verdict_reason"] = verdict.reason
         if cmd.verb in ("type", "el_type"):
             # Name the kind the logs keep for this value (a password, a credential, a payment).
             remember_typed(cmd.args.get("text"), typed_kind(verdict.reason))
@@ -1791,6 +1793,7 @@ class Brain:
             self._secure_focus = True  # Space and Return there ask too
             verdict = await self._finalize(cmd, Verdict("confirm", SECURE_FOCUS_REASON, force=True))
             timing.extra["verdict"] = verdict.action
+            timing.extra["verdict_reason"] = verdict.reason
             if verdict.action == "deny":
                 res = ExecResult(cmd, error=f"denied: {verdict.reason}")
             elif self._stopping():
@@ -1819,6 +1822,7 @@ class Brain:
             again = await self.gate.assess(cmd, frame, context, allow_fast=False, **(plan or {}))
             verdict = await self._finalize(cmd, again)
             timing.extra["verdict"] = verdict.action
+            timing.extra["verdict_reason"] = verdict.reason
             timing.extra["risk_backend"] = verdict.backend
             if verdict.risk is not None:
                 timing.extra["risk"] = round(verdict.risk, 3)
@@ -2165,6 +2169,7 @@ class Brain:
             elements_truncated=bool(table and table.truncated),
             guide=self.cfg.guide,
             app_notes=self.app_notes.for_app(self.notes_app()) if self.app_notes else None,
+            frontmost=self.frontmost_app(),
         )
         context = build_context(**parts)
         # Private hints (the user's memory) and per-app notes reach the model but never the run log.
@@ -2771,7 +2776,7 @@ class Brain:
             return False
         return rect[2] * rect[3] < self.cfg.replan_min_area * f.width * f.height
 
-    async def _settle(self) -> bool:
+    async def _settle(self, *, before_next_turn: bool = False) -> bool:
         """Wait (bounded) until the screen shows a reaction to our last action.
         True when a click or a Return since the last settle changed nothing on
         screen (public #624): the model is told, and a done written after it
@@ -2782,8 +2787,15 @@ class Brain:
         when each frame was captured, that frame counts (ring.shows_after)."""
         no_change = False
         if not self.cfg.dry_run and self._last_dispatch_t is not None:
+            timeout = self.cfg.app_response_timeout_s
+            if before_next_turn and self._last_mutating_cmd is not None and self._last_mutating_cmd.verb == "open":
+                # A cold app gets up to open_response_timeout_s (default 6 s,
+                # four times the normal response timeout); tests that shorten
+                # app_response_timeout_s scale this down proportionally.
+                long = getattr(self.cfg, "open_response_timeout_s", timeout)
+                timeout = max(timeout, min(long, timeout * 4.0))
             changed = await self.ring.wait_change_after(
-                self._last_dispatch_t, self.cfg.app_response_timeout_s, client_t=self._last_dispatch_client_t
+                self._last_dispatch_t, timeout, client_t=self._last_dispatch_client_t
             )
             moved = self._moved_since_mutation(self._last_posted_client_t)
             if changed is None and not moved and self._last_mutating_cmd is not None:
@@ -3299,8 +3311,9 @@ class Brain:
                     break
                 result.status, result.summary = "done", summary
                 break
-            # Let the screen react before the next observation.
-            await self._settle()
+            # Let the screen react before the next observation (an `open`
+            # gets a longer bounded wait for a cold app to show its window).
+            await self._settle(before_next_turn=True)
             if self._after_repeat(changes0, result):
                 break
         if self.interrupted.is_set():

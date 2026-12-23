@@ -69,7 +69,7 @@ struct SettingsView: View {
             }
         }
         .tint(P.canopy)
-        .frame(minWidth: 760, idealWidth: 860, minHeight: 560, idealHeight: 620)
+        .frame(minWidth: 720, idealWidth: 800, minHeight: 520, idealHeight: 570)
     }
 
     var general: some View {
@@ -77,13 +77,16 @@ struct SettingsView: View {
             Section(header: FormHeader("Appearance")) {
                 Toggle("Show the buddy", isOn: $state.showBuddy)
                 Toggle("Follow my cursor when idle", isOn: $state.followCursor)
-                Picker("Pointer speed", selection: $state.cursorSpeed) {
-                    Text("Slow").tag(Theme.Buddy.Speed.slow)
-                    Text("Normal").tag(Theme.Buddy.Speed.normal)
-                    Text("Fast").tag(Theme.Buddy.Speed.fast)
+                LabeledContent("Pointer speed") {
+                    Picker("Pointer speed", selection: $state.cursorSpeed) {
+                        Text("Slow").tag(Theme.Buddy.Speed.slow)
+                        Text("Normal").tag(Theme.Buddy.Speed.normal)
+                        Text("Fast").tag(Theme.Buddy.Speed.fast)
+                    }
+                    .labelsHidden()
+                    .pickerStyle(.segmented)
+                    .frame(width: 210)
                 }
-                .pickerStyle(.segmented)
-                .frame(maxWidth: 300)
             }
             Section(header: FormHeader("Window & menu bar")) {
                 Toggle("Show the menu-bar extra", isOn: $state.showMenuBarIcon)
@@ -126,14 +129,15 @@ struct SettingsView: View {
                     Text("Careful waits for the screen to settle after every step. Fast never bypasses verification, cancellation or the safety gate.")
                         .font(T.callout).foregroundStyle(P.ink2)
                 }
-                VStack(alignment: .leading, spacing: 4) {
+                LabeledContent("Pointer tolerance") {
                     Picker("Pointer tolerance", selection: $state.pointerTolerance) {
                         ForEach(PointerTolerance.allCases, id: \.self) { Text($0.title).tag($0) }
                     }
+                    .labelsHidden()
                     .pickerStyle(.segmented)
-                    .frame(maxWidth: 320)
-                    Text(state.pointerTolerance.note + " Used in Drive and Dry-run.").font(T.callout).foregroundStyle(P.ink2)
+                    .frame(width: 240)
                 }
+                Text(state.pointerTolerance.note + " Used in Drive and Dry-run.").font(T.callout).foregroundStyle(P.ink2)
             }
             Section(header: FormHeader("Drawing on screen")) {
                 Toggle(isOn: $state.drawingOn) {
@@ -162,7 +166,7 @@ struct SettingsView: View {
                     Text("Off: Kamfall asks only before quitting an app or closing a window or tab.").font(T.callout).foregroundStyle(P.ink2)
                 }
             }
-            Stepper(value: $state.countdown, in: 1...10) {
+            Stepper(value: $state.countdown, in: 3...10) {
                 VStack(alignment: .leading, spacing: 2) {
                     HStack { Text("Countdown"); Spacer(); Text("\(state.countdown) s").font(T.mono.monospacedDigit()).foregroundStyle(P.ink2) }
                     Text("How long a confirmation waits. If you don't choose Now, Kamfall does not do it.").font(T.callout).foregroundStyle(P.ink2)
@@ -507,7 +511,7 @@ struct SettingsView: View {
             }
             Section(header: FormHeader("What the model sees")) {
                 Toggle("Let the model see Kamfall", isOn: $state.letModelSeeFreefall)
-                Text("Off: the buddy, pills and popover are hidden from screen capture.").font(T.callout).foregroundStyle(P.ink2)
+                Text("Off: the buddy, pills, popover and windows are hidden from screen capture. Leave off for reliable screen reading; on includes Kamfall's overlay in screenshots.").font(T.callout).foregroundStyle(P.ink2)
                 Toggle("Hide password managers", isOn: $state.hidePasswordManagers)
                 Text("On: the visible part of 1Password, Bitwarden, KeePassXC, Dashlane, LastPass, Proton Pass, Keychain Access, Passwords and password prompt windows is black in every frame. Browser extension popups are not covered.")
                     .font(T.callout).foregroundStyle(P.ink2)
@@ -684,12 +688,18 @@ struct SettingsView: View {
 
     var startupSection: some View {
         Section(header: FormHeader("Startup")) {
-            Toggle("Open Kamfall at login", isOn: Binding(get: { launchAtLogin }, set: { on in
+            Toggle(isOn: Binding(get: { launchAtLogin }, set: { on in
                 state.loginItem.set(on)
                 launchAtLogin = state.loginItem.isOn
                 launchNote = state.loginItem.note
-            }))
-            if let launchNote { Text(launchNote).font(T.callout).foregroundStyle(P.ink2) }
+            })) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Open Kamfall at login")
+                    if let launchNote {
+                        Text(launchNote).font(T.callout).foregroundStyle(P.ink2)
+                    }
+                }
+            }
             Toggle(isOn: $state.updateDaily) {
                 VStack(alignment: .leading, spacing: 2) {
                     Text("Check for updates once a day")

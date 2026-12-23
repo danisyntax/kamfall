@@ -288,8 +288,13 @@ public final class ClientSession {
             let t = UserInputTap(clock: clock)
             t.tolerance = config.takeoverTolerance
             t.agentBusy = { [weak self] in self?.acceptsTakeover ?? false }
-            t.onDecision = { [weak self] d, _ in
-                DispatchQueue.main.async { self?.userInput(d) }
+            t.onDecision = { [weak self] d, input in
+                guard let self else { return }
+                // Using Kamfall's own window or the overlay's Pause/Stop pill
+                // must reach that control: it is not the user taking over the
+                // target app. (InputTap runs on the main thread.)
+                if d == .interrupt, self.inputHitsOwnUI(input) { return }
+                DispatchQueue.main.async { self.userInput(d) }
             }
             t.onEscape = { [weak self] in
                 DispatchQueue.main.async { self?.escapePressed() }
@@ -506,6 +511,18 @@ public final class ClientSession {
         tap?.resetKillSwitch()
     }
 
+    /// Ask the capturer for a fresh frame now (after our own UI hid or focus
+    /// moved) and immediately report the updated frontmost app.
+    public func refreshFrame() {
+        publishState(force: true)
+        capturer?.captureNow()
+    }
+
+    /// Force an immediate `client.state` report (e.g. after focus handoff).
+    public func refreshState() {
+        publishState(force: true)
+    }
+
     /// `replay: true` (History's replay) asks the brain to start it as a
     /// model task: the title may be model text, so it is never remembered.
     public func sendText(_ text: String, replay: Bool = false) {
@@ -711,6 +728,10 @@ public final class ClientSession {
         frames[f.seq] = f.mapping
         if frames.count > 64, let oldest = frames.keys.min() { frames[oldest] = nil }
         latest = f.mapping
+        // Report the front app with the frame that shows it: the brain
+        // reads client.state when planning right after a frame. Force so
+        // focus changes are never swallowed by a busy guard.
+        publishState(force: true)
         events.frame(f)
         refreshElements(seq: f.seq, mapping: f.mapping)
     }
@@ -1336,14 +1357,58 @@ public final class ClientSession {
         if let note = out.localNote {
             events.log("cmd \(cmd.cmd_id): \(note)")
             if let o = overlay { o.model.showError(o.visibleToCapture ? "Blocked by another app" : note) }
+        } else if !out.ok, let error = out.error {
+            // Error codes only (never typed text): brain.log and client logs
+            // get the actual reason a line failed instead of a generic stop.
+            events.log("cmd \(cmd.cmd_id): failed: \(error)")
         }
         events.commandDone(cmd, out)
+        publishState(force: true)  // frontmost app/focus may have changed with the command
         if !queue.isEmpty {
             DispatchQueue.main.async { [weak self] in self?.pump() }
         }
     }
 
     // MARK: - Stop paths
+
+    /// Whether a user input event lands on Kamfall's own UI (main window,
+    /// overlay pill, settings/history) rather than the app being controlled.
+    /// Pure pointer check; keyboard events keep their interrupt behavior.
+    func inputHitsOwnUI(_ input: ObservedInput) -> Bool {
+        guard let x = input.x, let y = input.y else { return false }
+        return Self.pointHitsOwnUI(CGPoint(x: x, y: y), ownPID: ProcessInfo.processInfo.processIdentifier,
+                                   own: OwnWindows.snapshot(), windows: Self.onScreenWindows())
+    }
+
+    /// Replaceable in tests: the on-screen window rows (front to back).
+    static var onScreenWindows: () -> [[String: Any]] = {
+        CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? []
+    }
+
+    static func pointHitsOwnUI(_ p: CGPoint, ownPID: pid_t,
+                               own: (clickThrough: Set<Int>, takingClicks: [CGRect]),
+                               windows: [[String: Any]]) -> Bool {
+        if own.takingClicks.contains(where: { $0.contains(p) }) { return true }
+        // Only normal windows (layer 0) can take a click on our main window;
+        // the cursor window, menu-bar utilities and transparent high-layer
+        // overlays (layer 100+) sit above it without taking clicks.
+        for w in windows {
+            guard (w[kCGWindowLayer as String] as? Int) == 0,
+                  let b = w[kCGWindowBounds as String] as? [String: CGFloat] else { continue }
+            if let a = (w[kCGWindowAlpha as String] as? NSNumber)?.doubleValue, a <= 0.01 { continue }
+            let r = CGRect(x: b["X"] ?? 0, y: b["Y"] ?? 0, width: b["Width"] ?? 0, height: b["Height"] ?? 0)
+            guard r.width > 1, r.height > 1, r.contains(p) else { continue }
+            let owner = (w[kCGWindowOwnerPID as String] as? NSNumber)?.int32Value
+            if owner == ownPID {
+                if let n = (w[kCGWindowNumber as String] as? NSNumber)?.intValue, own.clickThrough.contains(n) {
+                    continue
+                }
+                return true
+            }
+            return false
+        }
+        return false
+    }
 
     func userInput(_ d: InputArbiter.Decision) {
         switch d {

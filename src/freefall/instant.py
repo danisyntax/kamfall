@@ -53,7 +53,10 @@ _TASKY = re.compile(
 )
 _ARTICLE = re.compile(r"^(a|an|the|my|some|this|that|new)\b", re.I)
 _OPEN_NAME = re.compile(r"^[\w .'&+~/-]+$")
-_POLITE = re.compile(r"^(?:please\s+|hey\s+freefall[,\s]+|freefall[,\s]+|can you\s+|could you\s+)+", re.I)
+_POLITE = re.compile(
+    r"^(?:please\s+|hey\s+(?:kamfall|freefall)[,\s]+|(?:kamfall|freefall)[,\s]+|can you\s+|could you\s+)+",
+    re.I,
+)
 # For trailing words (also app, folder and key below), match only the last
 # separator and strip the rest. On a miss, \s+ retries at every space in a run.
 _PLEASE_SUFFIX = re.compile(r"\splease[.!]*$", re.I)
@@ -89,6 +92,11 @@ _SHORTCUT_PHRASES = {
         r"|(?:recarga|recargar|actualiza|actualizar)(?:\s+(?:la|esta)\s+p[aá]gina)?"
     ),
     "new_tab": r"(?:open\s+)?(?:a\s+)?new\s+tab|(?:abr[ea]\s+)?(?:una\s+)?nueva\s+pesta[nñ]a",
+    "reopen_tab": r"reopen\s+(?:the\s+)?(?:last\s+|closed\s+)?tab|restore\s+(?:the\s+)?(?:last\s+|closed\s+)?tab",
+    "address_bar": r"(?:go\s+to|focus|open)\s+(?:the\s+)?(?:address|url|location)\s+bar|(?:address|url|location)\s+bar",
+    "reset_zoom": r"reset\s+zoom|zoom\s+reset|actual\s+size",
+    "top": r"(?:scroll|go|jump)\s+to\s+(?:the\s+)?top",
+    "bottom": r"(?:scroll|go|jump)\s+to\s+(?:the\s+)?bottom",
     "undo": r"undo(?:\s+(?:that|it|this))?|deshac(?:er|e)(?:\s+eso)?",
 }
 _SHORTCUT = re.compile("^(?:" + "|".join(f"(?P<{name}>{rx})" for name, rx in _SHORTCUT_PHRASES.items()) + ")$", re.I)
@@ -97,7 +105,7 @@ _SHORTCUT = re.compile("^(?:" + "|".join(f"(?P<{name}>{rx})" for name, rx in _SH
 # in Mail, cmd+f finds in the source, not on a page. They run locally only
 # when the app input goes to is a known browser; anywhere else (or when the
 # brain does not know the app) the phrase goes to the model. Undo is global.
-BROWSER_ONLY = frozenset({"find", "back", "forward", "reload", "new_tab"})
+BROWSER_ONLY = frozenset({"find", "back", "forward", "reload", "new_tab", "reopen_tab", "address_bar"})
 # Browser app names as the clients report them (macOS localizedName, the
 # Windows and Linux target's name), lowercased, without ".exe".
 _BROWSER_NAMES = frozenset(
@@ -136,6 +144,21 @@ _BROWSER_FAMILY = re.compile(
 )
 
 
+def _same_app(name: str, app: str | None) -> bool:
+    if not isinstance(app, str):
+        return False
+    a = name.strip().lower().removesuffix(".app").strip()
+    b = app.strip().lower().removesuffix(".app").strip()
+    if not a or not b:
+        return False
+    if a == b:
+        return True
+    # A shorter name may name the app ("chrome" -> "Google Chrome"), but
+    # extra words on the request ("FL Studio window") stay with the model.
+    words, target = a.split(), b.split()
+    return len(words) < len(target) and all(w in target for w in words)
+
+
 def is_browser(app: str | None) -> bool:
     """True when `app` (a reported or target app name) is a known web browser."""
     if not isinstance(app, str):
@@ -150,7 +173,13 @@ def _shortcut_keys(name: str, platform: str | None) -> tuple[str, ...]:
         return ("cmd", "[") if mac else ("alt", "left")
     if name == "forward":
         return ("cmd", "]") if mac else ("alt", "right")
-    key = {"find": "f", "reload": "r", "new_tab": "t", "undo": "z"}[name]
+    if name == "reopen_tab":
+        return ("cmd" if mac else "control", "shift", "t")
+    if name == "top":
+        return ("cmd", "up") if mac else ("control", "home")
+    if name == "bottom":
+        return ("cmd", "down") if mac else ("control", "end")
+    key = {"find": "f", "reload": "r", "new_tab": "t", "address_bar": "l", "reset_zoom": "0", "undo": "z"}[name]
     return ("cmd" if mac else "control", key)
 
 
@@ -211,7 +240,50 @@ def match(
     request = _POLITE.sub("", text.strip())
     if please := _PLEASE_SUFFIX.search(request):
         request = request[: please.start()].rstrip().removesuffix(",")
-    if match_open := re.fullmatch(r"open\s+(.+)", request, re.I):
+    if match_switch := re.fullmatch(r"(?:switch\s+to|go\s+to|bring\s+up|focus)\s+(.+)", request, re.I):
+        # Exact app-switch shortcut ("switch to FL Studio"): opens/activates
+        # the app directly with zero model round-trip, like OpenSky.
+        # Keep tab/page/UI targets ("switch to the next tab", "go to the next
+        # page of results", "switch to the settings window") and URLs on their
+        # own paths so only clean app names trigger `open`.
+        raw_switch = match_switch[1].replace("’", "'").rstrip(" .!").strip()
+        if not _TAB.match(request.rstrip(" .!").strip()) and not instant_link(raw_switch) and not _ARTICLE.match(raw_switch):
+            name = re.sub(r"\s(app|application)$", "", raw_switch, flags=re.I).strip()
+            words = [w.lower() for w in name.split()]
+            blocked = {
+                "tab",
+                "tabs",
+                "window",
+                "windows",
+                "page",
+                "pages",
+                "screen",
+                "results",
+                "result",
+                "menu",
+                "dialog",
+                "button",
+                "field",
+                "bar",
+                "of",
+                "it",
+                "this",
+                "that",
+                "up",
+                "back",
+                "forward",
+                "home",
+            }
+            if (
+                name
+                and len(name) <= MAX_OPEN_CHARS
+                and 1 <= len(words) <= 3
+                and _OPEN_NAME.match(name)
+                and not _TASKY.search(name)
+                and not any(w in blocked for w in words)
+            ):
+                return Intent("open", text=name)
+    if match_open := re.fullmatch(r"open(?:\s+up)?\s+(.+)", request, re.I):
         rest = match_open[1]
         quoted = _quoted(rest)
         if quoted is not None or not any(c.isspace() for c in rest):
@@ -276,7 +348,8 @@ def match(
         return Intent("type", text=body)
 
     if verb == "open" and rest:
-        name = re.sub(r"^(the|my)\s+", "", rest, flags=re.I).strip()
+        name = re.sub(r"^up\s+", "", rest, flags=re.I).strip()
+        name = re.sub(r"^(the|my)\s+", "", name, flags=re.I).strip()
         name = re.sub(r"\s(app|application)$", "", name, flags=re.I).strip()
         name = re.sub(r"\sfolder$", "", name, flags=re.I).strip()
         if (
@@ -290,6 +363,25 @@ def match(
         ):
             return None
         return Intent("open", text=name)
+
+    if verb in ("close", "quit") and rest:
+        # Only the app already in front: closing/ quitting another app by
+        # name would need launching it first, which the model handles.
+        name = re.sub(r"^(the|my)\s+", "", rest, flags=re.I).strip()
+        name = re.sub(r"\s(app|application)$", "", name, flags=re.I).strip()
+        if (
+            not name
+            or len(name) > MAX_OPEN_CHARS
+            or len(name.split()) > 4
+            or not _OPEN_NAME.match(name)
+            or _ARTICLE.match(name)
+            or _TASKY.search(name)
+            or not _same_app(name, app)
+        ):
+            return None
+        host = resolve_platform(platform)
+        keys = ("cmd", "q") if host == "macos" else (("alt", "f4") if host == "windows" else ("ctrl", "q"))
+        return Intent("press", keys=keys)
 
     m = _SCROLL.match(low)
     if m:

@@ -29,6 +29,8 @@ enum Shots {
         let state = sample()
         let w: NSWindow
         switch name {
+        case "main":
+            w = AppWindows.makeMain(state: state, openSettings: {}, openHistory: {})
         case "popover", "popover-demo":
             if name == "popover-demo" {  // the Demo model with a Codex CLI signed in
                 state.provider = "Demo"

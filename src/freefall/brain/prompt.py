@@ -66,6 +66,7 @@ done "summary"            (the whole task is complete)
 {draw}
 How to work:
 - Start with the single most useful command immediately; speed matters.
+- The attached screenshot is the current screen. Look at it fresh every turn: if it does not show the result of your last command yet (a cold app still loading, a splash screen, a slow page), write wait 1000 and stop instead of guessing or clicking the old layout.
 - Emit only the next few commands you are confident about (at most 6), then stop. You will get a fresh screenshot showing the result.
 - End the turn after anything that changes the screen a lot (opening an app, loading a page, a dialog).
 {shortcuts}
@@ -129,6 +130,7 @@ SYSTEM_PROMPT = _platform_prompt()
 # every mode. The terminal runner has no such command and keeps Spotlight.
 _MAC_SPOTLIGHT_LINE = """- Prefer keyboard shortcuts: cmd+space opens Spotlight, cmd+l focuses a browser address bar, cmd+t opens a new tab, cmd+tab switches apps."""
 _MAC_OPEN_LINES = """- To open an app or a folder, or to switch to an app, write open "Name" (open "Safari", open "TextEdit", open "Downloads"). Never use Spotlight (cmd+space) or cmd+tab for that: system-wide shortcuts do not reach the app you are working in.
+- After open "Name", wait for the next screenshot before clicking: a cold app (FL Studio, a browser) can take seconds to show its real window. If the next screenshot is still loading or shows the old app, write wait 1000 and stop.
 - Prefer keyboard shortcuts inside an app: cmd+l focuses a browser address bar, cmd+t opens a new tab, cmd+n a new window or document."""
 OPEN_COMMAND_LINE = (
     'open "https://example.com" or open "mailto:user@example.com" (draft only, never sends; encode spaces as %20)\n'
@@ -320,6 +322,7 @@ def build_context(
     elements_truncated: bool = False,
     guide: bool = False,
     app_notes: tuple[str, list[str]] | None = None,
+    frontmost: str | None = None,
 ) -> str:
     d = frame.display
     grid = space == "norm1000"
@@ -348,6 +351,8 @@ def build_context(
     if grid:
         screen += "; write every X Y on the 0-1000 grid"
     lines.append(screen)
+    if frontmost:
+        lines.append(f"Frontmost app: {plain_note(frontmost)[:80]}")
     if cursor_px is not None:
         cx, cy = cursor_px
         if grid:

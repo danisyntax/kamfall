@@ -2,9 +2,9 @@ import FreefallClient
 import FreefallCore
 import SwiftUI
 
-/// Kamfall's main window: command input, voice, Start/Pause/Resume/Stop,
-/// live status, provider summary, automation mode, execution timeline,
-/// recent tasks, settings and permission/connection indicators.
+/// Kamfall's main window: one command bar, honest controls and a compact
+/// activity list. Starting a task steps this window aside so the model sees
+/// the real screen; it returns when the task is done or stopped.
 struct MainWindowView: View {
     @ObservedObject var state: AppState
     var openSettings: () -> Void = {}
@@ -17,19 +17,20 @@ struct MainWindowView: View {
             header
             Divider().overlay(P.hairline)
             ScrollView {
-                VStack(alignment: .leading, spacing: 14) {
-                    commandCard
-                    statusRow
-                    timelineCard
+                VStack(alignment: .leading, spacing: 12) {
+                    composerCard
+                    activityCard
                     recentCard
                 }
-                .padding(18)
+                .padding(16)
+                .frame(maxWidth: 780)
+                .frame(maxWidth: .infinity)
             }
             Divider().overlay(P.hairline)
             footer
         }
         .background(P.surface)
-        .frame(minWidth: 680, idealWidth: 820, minHeight: 520, idealHeight: 640)
+        .frame(minWidth: 640, idealWidth: 720, minHeight: 540, idealHeight: 580)
         .onAppear { command = state.draft; inputFocused = true }
     }
 
@@ -39,120 +40,138 @@ struct MainWindowView: View {
         HStack(spacing: 10) {
             DropMark(size: 24)
             VStack(alignment: .leading, spacing: 1) {
-                Text("Kamfall").font(.system(size: 17, weight: .semibold)).foregroundStyle(P.ink)
+                Text("Kamfall").font(.system(size: 16, weight: .semibold)).foregroundStyle(P.ink)
                 Text("\(state.provider) · \(state.model)")
                     .font(T.caption).foregroundStyle(P.ink2).lineLimit(1)
             }
             Spacer()
-            connectionPill
-            permissionPill
+            HStack(spacing: 5) {
+                Circle().fill(statusColor).frame(width: 7, height: 7)
+                Text(statusText).font(T.caption).foregroundStyle(P.ink2).lineLimit(1)
+            }
+            .accessibilityElement(children: .combine)
+            .accessibilityLabel("Status: \(statusText)")
+            if !permissionsOK {
+                Button(action: openSettings) {
+                    Label("Permissions", systemImage: "exclamationmark.shield")
+                        .font(T.caption).foregroundStyle(P.hold)
+                }
+                .buttonStyle(.plain)
+                .help(permissionHelp)
+            }
             Button(action: openSettings) {
-                Label("Settings", systemImage: "gearshape")
-                    .font(T.callout).foregroundStyle(P.ink2)
+                Image(systemName: "gearshape")
+                    .font(.system(size: 14)).foregroundStyle(P.ink2)
+                    .frame(width: 26, height: 26)
             }
             .buttonStyle(.plain)
             .accessibilityLabel("Settings")
             .keyboardShortcut(",", modifiers: .command)
         }
-        .padding(.horizontal, 18)
-        .padding(.vertical, 12)
+        .padding(.horizontal, 16)
+        .padding(.vertical, 10)
         .background(P.surfaceSunken)
     }
 
-    private var connectionPill: some View {
-        let (text, color): (String, Color) = {
-            switch state.status {
-            case .connected: return ("Connected", P.landed)
-            case .connecting: return ("Connecting", P.hold)
-            case .unreachable: return ("Not reachable", P.cutaway)
-            case .off: return ("Offline", P.ink3)
-            }
-        }()
-        return HStack(spacing: 4) {
-            Circle().fill(color).frame(width: 7, height: 7)
-            Text(text).font(T.caption).foregroundStyle(P.ink2)
-        }
-        .padding(.horizontal, 8).padding(.vertical, 4)
-        .background(Capsule().fill(P.surface))
-        .overlay(Capsule().stroke(P.hairline, lineWidth: 0.5))
-        .accessibilityElement(children: .combine)
-        .accessibilityLabel("Brain connection: \(text)")
-    }
-
-    private var permissionPill: some View {
+    private var permissionsOK: Bool {
         let p = state.currentPermissions()
-        let ok = p.screenRecordingWorks && p.accessibility && p.microphone == .allowed
-        return HStack(spacing: 4) {
-            Image(systemName: ok ? "checkmark.shield.fill" : "exclamationmark.shield")
-                .font(.system(size: 10))
-            Text(ok ? "Permissions OK" : "Check permissions").font(T.caption)
-        }
-        .foregroundStyle(ok ? P.landed : P.hold)
-        .padding(.horizontal, 8).padding(.vertical, 4)
-        .background(Capsule().fill(P.surface))
-        .overlay(Capsule().stroke(P.hairline, lineWidth: 0.5))
-        .help("Screen Recording: \(p.screenRecordingWorks ? "on" : "off"), Accessibility: \(p.accessibility ? "on" : "off"), Microphone: \(p.microphone.rawValue). Open Settings > Privacy to fix.")
+        return p.screenRecordingWorks && p.accessibility && p.microphone == .allowed
     }
 
-    // MARK: command
+    private var permissionHelp: String {
+        let p = state.currentPermissions()
+        return "Screen Recording: \(p.screenRecordingWorks ? "on" : "off"), Accessibility: \(p.accessibility ? "on" : "off"), Microphone: \(p.microphone.rawValue). Open Settings > Privacy to fix."
+    }
 
-    private var commandCard: some View {
+    private var statusColor: Color {
+        switch state.status {
+        case .connected:
+            if state.isPaused { return P.hold }
+            if state.current != nil { return P.sky }
+            if state.transcribing { return P.sky }
+            return P.landed
+        case .connecting: return P.hold
+        case .unreachable: return P.cutaway
+        case .off: return P.ink3
+        }
+    }
+
+    private var statusText: String {
+        switch state.status {
+        case .off: return "Offline"
+        case .connecting: return "Connecting…"
+        case .unreachable: return "Not reachable"
+        case .connected:
+            if state.transcribing { return "Transcribing…" }
+            if state.isPaused { return "Paused" }
+            if state.current != nil {
+                switch state.label {
+                case .waiting: return "Waiting for you"
+                case .working: return "Working"
+                case .thinking: return "Thinking"
+                case .listening: return "Listening"
+                default: return "Running"
+                }
+            }
+            return "Ready"
+        }
+    }
+
+    // MARK: composer & controls
+
+    private var hasActiveWork: Bool {
+        state.isRunning || state.listening || state.transcribing || state.isPaused
+    }
+
+    private var trimmedCommand: String {
+        command.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private var composerCard: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 8) {
                 Button {
                     state.listening ? state.stopListening() : state.startListening()
                 } label: {
-                    Image(systemName: state.listening ? "stop.circle.fill" : "mic.fill")
-                        .font(.system(size: 14, weight: .semibold))
+                    Image(systemName: state.listening ? "stop.fill" : "mic.fill")
+                        .font(.system(size: 12, weight: .semibold))
                         .foregroundStyle(.white)
-                        .frame(width: 32, height: 32)
+                        .frame(width: 30, height: 30)
                         .background(Circle().fill(state.listening ? P.cutaway : P.sky))
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel(state.listening ? "Stop voice input" : "Voice input")
-                .help(state.listening ? "Stop listening" : "Hold \(state.companion.talk.display) or click to talk")
+                .help(state.listening ? "Stop listening" : "Click or hold \(state.companion.talk.display) to talk")
+
                 TextField("Tell Kamfall what to do…", text: $command)
                     .textFieldStyle(.plain)
                     .font(T.body)
                     .foregroundStyle(P.ink)
                     .focused($inputFocused)
                     .onSubmit { start() }
-                Button("Start") { start() }.buttonStyle(PrimaryButton())
-                    .disabled(command.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || state.isRunning)
+
+                Button("Start") { start() }
+                    .buttonStyle(PrimaryButton())
+                    .disabled(trimmedCommand.isEmpty || state.isRunning)
                     .keyboardShortcut(.return, modifiers: .command)
             }
-            .padding(8)
+            .padding(7)
             .background(RoundedRectangle(cornerRadius: Theme.Radius.field).fill(P.surfaceSunken))
             .overlay(RoundedRectangle(cornerRadius: Theme.Radius.field)
-                .stroke(inputFocused ? P.sky.opacity(0.7) : P.hairline, lineWidth: inputFocused ? 1.5 : 0.5))
+                .stroke(inputFocused ? P.sky.opacity(0.65) : P.hairline, lineWidth: inputFocused ? 1.5 : 0.5))
 
             HStack(spacing: 8) {
-                Button("Start") { start() }.buttonStyle(PrimaryButton())
-                    .disabled(command.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || state.isRunning)
-                Button("Pause") { state.pauseAutomation() }.buttonStyle(SecondaryButton())
-                    .disabled(!state.isRunning)
-                    .help("Stop the active plan immediately; Resume asks again from the fresh screen.")
-                Button("Resume") { state.resumeAutomation() }.buttonStyle(SecondaryButton())
-                    .disabled(!state.isPaused)
+                ModeSegments(mode: $state.mode, driveAllowed: state.driveConsent)
+                    .frame(minWidth: 320, maxWidth: 380)
+                Spacer(minLength: 8)
                 Button {
                     state.stopAutomation()
                 } label: {
                     Label("Stop", systemImage: "stop.fill")
                 }
-                .buttonStyle(DangerButton())
+                .buttonStyle(DangerButton(urgent: hasActiveWork))
                 .keyboardShortcut(".", modifiers: .command)
-                .help("Emergency stop: cancels the plan, stops capture/mic, releases held keys and dismisses overlays (Esc twice also stops).")
-                Spacer()
-                Text("Stop shortcut: Esc Esc\(state.companion.stop.map { " or \($0.display)" } ?? "")")
-                    .font(T.caption).foregroundStyle(P.ink3)
-            }
-            HStack(spacing: 8) {
-                Text("Mode").font(T.caption).foregroundStyle(P.ink3)
-                ModeSegments(mode: $state.mode, driveAllowed: state.driveConsent).frame(width: 330)
-                Spacer()
-                if let paused = state.pausedTaskTitle {
-                    Text("Paused: \(paused)").font(T.caption).foregroundStyle(P.hold).lineLimit(1)
-                }
+                .help("Emergency stop: cancels the plan, releases held keys, stops capture/mic and dismisses overlays.")
             }
         }
         .padding(12)
@@ -160,67 +179,25 @@ struct MainWindowView: View {
         .overlay(RoundedRectangle(cornerRadius: Theme.Radius.card).stroke(P.hairline, lineWidth: 0.5))
     }
 
-    // MARK: live status
+    // MARK: activity
 
-    private var statusRow: some View {
-        HStack(spacing: 10) {
-            statusChip(icon: "eye.fill", title: "Observing screen", on: state.status == .connected)
-            statusChip(icon: "mic.fill", title: "Listening to microphone", on: state.listening || state.live)
-            statusChip(icon: "cursorarrow.rays", title: "Controlling computer",
-                       on: state.isRunning && (state.label == .working || state.label == .thinking))
-            Spacer()
-            if let label = state.label.word.isEmpty ? nil : state.label.word {
-                Text(label).font(T.caption).foregroundStyle(P.ink2)
-            }
-        }
-    }
-
-    private func statusChip(icon: String, title: String, on: Bool) -> some View {
-        HStack(spacing: 5) {
-            Image(systemName: icon).font(.system(size: 10, weight: .semibold))
-            Text(title).font(T.caption)
-        }
-        .foregroundStyle(on ? .white : P.ink2)
-        .padding(.horizontal, 9).padding(.vertical, 5)
-        .background(Capsule().fill(on ? P.sky : P.surfaceSunken))
-        .overlay(Capsule().stroke(on ? Color.clear : P.hairline, lineWidth: 0.5))
-        .accessibilityLabel("\(title): \(on ? "active" : "inactive")")
-    }
-
-    // MARK: timeline / recent
-
-    private var timelineCard: some View {
+    private var activityCard: some View {
         VStack(alignment: .leading, spacing: 8) {
-            SectionHeader(text: "LIVE TASK", trailing: state.current.map { AnyView(Text($0.state).font(T.caption).foregroundStyle(P.ink3)) })
-            if let t = state.current {
-                Text(t.title).font(T.headline).foregroundStyle(P.ink)
-                if t.steps.isEmpty {
-                    Text("Planning…").font(T.callout).foregroundStyle(P.ink3)
-                } else {
-                    VStack(spacing: 6) {
-                        ForEach(Array(t.steps.enumerated()), id: \.1.id) { i, s in
-                            HStack(alignment: .top, spacing: 8) {
-                                StepGlyph(status: s.status)
-                                VStack(alignment: .leading, spacing: 1) {
-                                    Text("\(i + 1). \(s.text)").font(T.callout).foregroundStyle(P.ink).lineLimit(2)
-                                    Text(s.line).font(T.mono).foregroundStyle(P.ink3).lineLimit(1)
-                                }
-                                Spacer()
-                                if s.totalMs > 0 {
-                                    Text(String(format: "%.2fs", s.totalMs / 1000))
-                                        .font(T.mono).foregroundStyle(P.ink3)
-                                }
-                            }
-                        }
+            if hasActiveWork || state.heardText != nil {
+                HStack(spacing: 12) {
+                    indicator("Screen", on: state.status == .connected)
+                    indicator("Mic", on: state.listening || state.live)
+                    indicator("Acting", on: state.isRunning && (state.label == .working || state.label == .thinking))
+                    Spacer()
+                    if let heard = state.heardText, !heard.isEmpty, state.transcribing || state.current != nil {
+                        Text("Heard: \(heard)")
+                            .font(T.caption).foregroundStyle(P.ink3).lineLimit(1)
+                            .help(heard)
                     }
                 }
-            } else if let a = state.answer {
-                Text(a).font(T.callout).foregroundStyle(state.answerIsProblem ? P.cutaway : P.ink)
-                    .textSelection(.enabled)
-            } else {
-                Text(state.isPaused ? "Paused. Press Resume to continue from the current screen." : "No active task. Type a command or use Voice input.")
-                    .font(T.callout).foregroundStyle(P.ink3)
+                Divider().overlay(P.hairline)
             }
+            activityBody
         }
         .padding(12)
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -228,8 +205,77 @@ struct MainWindowView: View {
         .overlay(RoundedRectangle(cornerRadius: Theme.Radius.card).stroke(P.hairline, lineWidth: 0.5))
     }
 
+    private func indicator(_ title: String, on: Bool) -> some View {
+        HStack(spacing: 5) {
+            Circle().fill(on ? P.sky : P.ink3.opacity(0.35)).frame(width: 6, height: 6)
+            Text(title).font(T.caption).foregroundStyle(on ? P.ink : P.ink3)
+        }
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel("\(title): \(on ? "active" : "inactive")")
+    }
+
+    @ViewBuilder private var activityBody: some View {
+        if let t = state.current {
+            VStack(alignment: .leading, spacing: 8) {
+                HStack(alignment: .center, spacing: 8) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(t.title).font(T.headline).foregroundStyle(P.ink).lineLimit(2)
+                        Text(t.steps.isEmpty ? "Planning…" : "\(t.steps.count) step\(t.steps.count == 1 ? "" : "s")")
+                            .font(T.caption).foregroundStyle(P.ink3)
+                    }
+                    Spacer(minLength: 8)
+                    Button("Pause") { state.pauseAutomation() }
+                        .buttonStyle(SecondaryButton())
+                        .help("Pause this task and keep it ready to resume from a fresh screen.")
+                }
+                if !t.steps.isEmpty {
+                    VStack(spacing: 4) {
+                        ForEach(Array(t.steps.enumerated()), id: \.1.id) { i, s in
+                            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                                StepGlyph(status: s.status)
+                                Text("\(i + 1). \(s.text)").font(T.callout).foregroundStyle(P.ink).lineLimit(2)
+                                Spacer(minLength: 8)
+                                if s.totalMs > 0 {
+                                    Text(String(format: "%.1f s", s.totalMs / 1000))
+                                        .font(T.mono.monospacedDigit()).foregroundStyle(P.ink3)
+                                }
+                            }
+                            .help(s.line)
+                        }
+                    }
+                }
+            }
+        } else if state.transcribing {
+            HStack(spacing: 8) {
+                ProgressView().controlSize(.small)
+                Text("Transcribing your voice…").font(T.callout).foregroundStyle(P.ink2)
+            }
+        } else if state.isPaused, let title = state.pausedTaskTitle {
+            HStack(alignment: .center, spacing: 10) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Paused: \(title)").font(T.headline).foregroundStyle(P.hold).lineLimit(2)
+                    Text("Resume continues from the current screen, or clear it to start fresh.")
+                        .font(T.caption).foregroundStyle(P.ink3)
+                }
+                Spacer(minLength: 8)
+                Button("Clear") { state.stopAutomation() }
+                    .buttonStyle(SecondaryButton())
+                Button("Resume") { state.resumeAutomation() }
+                    .buttonStyle(PrimaryButton())
+            }
+        } else if let a = state.answer {
+            Text(a).font(T.callout).foregroundStyle(state.answerIsProblem ? P.cutaway : P.ink)
+                .textSelection(.enabled)
+        } else {
+            Text("Ready. Type a command, or hold \(state.companion.talk.display) to talk.")
+                .font(T.callout).foregroundStyle(P.ink3)
+        }
+    }
+
+    // MARK: recent
+
     private var recentCard: some View {
-        VStack(alignment: .leading, spacing: 8) {
+        VStack(alignment: .leading, spacing: 6) {
             HStack {
                 SectionHeader(text: "RECENT TASKS")
                 Button("History", action: openHistory).buttonStyle(LinkButton())
@@ -241,11 +287,12 @@ struct MainWindowView: View {
                     HStack(spacing: 8) {
                         StepGlyph(status: t.landed ? .done : .failed)
                         Text(t.title).font(T.callout).foregroundStyle(P.ink).lineLimit(1)
-                        Spacer()
+                        Spacer(minLength: 8)
                         Text(t.mode).font(T.caption).foregroundStyle(P.ink3)
                         Text(t.started.formatted(date: .omitted, time: .shortened))
                             .font(T.caption).foregroundStyle(P.ink3)
                     }
+                    .frame(height: 22)
                     .contentShape(Rectangle())
                     .onTapGesture { command = t.title; inputFocused = true }
                     .help("Click to put this task in the command field.")
@@ -260,16 +307,14 @@ struct MainWindowView: View {
 
     private var footer: some View {
         HStack(spacing: 10) {
-            Text(state.sendingText).font(T.caption).foregroundStyle(P.ink2).lineLimit(1)
-            Spacer()
+            Text(state.sendingText + ".")
+                .font(T.caption).foregroundStyle(P.ink2).lineLimit(1)
+                .help(state.sendingText)
+            Spacer(minLength: 8)
             Button("Command box") { state.openCommandBox?() }.buttonStyle(LinkButton())
-            if state.keepRunningOnClose {
-                Label("Runs in background while window is closed", systemImage: "eye.fill")
-                    .font(T.caption).foregroundStyle(P.hold)
-            }
         }
-        .padding(.horizontal, 18)
-        .padding(.vertical, 9)
+        .padding(.horizontal, 16)
+        .padding(.vertical, 8)
         .background(P.surfaceSunken)
     }
 
@@ -282,15 +327,30 @@ struct MainWindowView: View {
     }
 }
 
-/// Red emergency stop button (conventional danger colour, never the sky accent).
+/// Emergency stop button: calm subtle outline when idle, bold red when active.
 struct DangerButton: ButtonStyle {
+    @Environment(\.isEnabled) private var enabled
+    var urgent: Bool = true
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
             .font(.system(size: 12.5, weight: .semibold))
-            .foregroundStyle(.white)
+            .foregroundStyle(urgent ? Color.white : P.cutaway)
             .padding(.horizontal, 12)
             .frame(height: 28)
-            .background(RoundedRectangle(cornerRadius: Theme.Radius.button)
-                .fill(configuration.isPressed ? Color.red.opacity(0.75) : Color.red))
+            .background {
+                if urgent {
+                    RoundedRectangle(cornerRadius: Theme.Radius.button)
+                        .fill(configuration.isPressed ? Color.red.opacity(0.78) : Color.red.opacity(enabled ? 0.96 : 0.4))
+                } else {
+                    RoundedRectangle(cornerRadius: Theme.Radius.button)
+                        .fill(configuration.isPressed ? P.cutaway.opacity(0.16) : P.surface)
+                }
+            }
+            .overlay {
+                if !urgent {
+                    RoundedRectangle(cornerRadius: Theme.Radius.button)
+                        .stroke(P.cutaway.opacity(0.42), lineWidth: 0.75)
+                }
+            }
     }
 }

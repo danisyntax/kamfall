@@ -143,13 +143,20 @@ public struct LabelPill: View {
     public let state: BuddyState
     public let text: String
     public var time: Double = 0
+    public var onPause: (() -> Void)? = nil
     public var onStop: () -> Void
 
-    public init(state: BuddyState, text: String, time: Double = 0, onStop: @escaping () -> Void) {
+    public init(state: BuddyState, text: String, time: Double = 0, onPause: (() -> Void)? = nil,
+                onStop: @escaping () -> Void) {
         self.state = state
         self.text = text
         self.time = time
+        self.onPause = onPause
         self.onStop = onStop
+    }
+
+    private var showsPause: Bool {
+        onPause != nil && (state == .working || state == .thinking)
     }
 
     public var body: some View {
@@ -157,6 +164,20 @@ public struct LabelPill: View {
             Circle().fill(state.dot).frame(width: 6, height: 6)
                 .opacity(state == .listening ? 0.55 + 0.45 * cos(2 * .pi * time / 1.2) : 1)
             labelText
+            if showsPause, let onPause {
+                Button(action: onPause) {
+                    ZStack {
+                        Circle().fill(Theme.Palette.ink.opacity(0.10))
+                        HStack(spacing: 2) {
+                            RoundedRectangle(cornerRadius: 0.75).fill(Theme.Palette.ink).frame(width: 2.2, height: 7)
+                            RoundedRectangle(cornerRadius: 0.75).fill(Theme.Palette.ink).frame(width: 2.2, height: 7)
+                        }
+                    }
+                    .frame(width: 18, height: 18)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Pause task")
+            }
             Button(action: onStop) {
                 ZStack {
                     Circle().fill(Theme.Palette.ink.opacity(0.10))
@@ -172,7 +193,7 @@ public struct LabelPill: View {
         .frame(height: 26)
         .floatingSurface(Capsule(), material: .ultraThinMaterial)
         .fixedSize()
-        .accessibilityElement(children: .combine)
+        .accessibilityElement(children: .contain)
         .accessibilityLabel("Kamfall, \(text)")
     }
 

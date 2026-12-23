@@ -179,7 +179,10 @@ final class AppState: ObservableObject {
     @Published var confirmRisky: Bool { didSet { defaults.set(confirmRisky, forKey: "confirmRisky"); captureChanged(oldValue != confirmRisky) } }
     @Published var countdown: Int {
         didSet {
-            let clamped = min(10, max(1, countdown))
+            // Below 3 s the confirmation pill is impossible to answer: its
+            // first 0.5 s ignores clicks so an accidental Return cannot
+            // approve, leaving at most 0.5 s to read and click.
+            let clamped = min(10, max(3, countdown))
             if clamped != countdown {
                 countdown = clamped
                 return
@@ -393,6 +396,20 @@ final class AppState: ObservableObject {
     /// Paused task title (Pause stops the active plan; Resume asks again from
     /// the current fresh screen). Cleared by Stop and when a task starts.
     @Published var pausedTaskTitle: String?
+    /// The title of the last task reported active; Pause falls back to it if
+    /// an interrupt landed just before the Pause button's click action.
+    private var lastActiveTaskTitle: String?
+    /// Push-to-talk is transcribing the recording; the UI shows feedback until
+    /// the task starts or an audio error arrives.
+    @Published var transcribing = false
+    /// Latest push-to-talk transcript, shown beside the status while the task starts.
+    @Published var heardText: String?
+    /// App delegate hook: hide Kamfall's own windows before a task is sent so
+    /// the model sees and clicks the real screen, not our main window. Returns
+    /// true when something was hidden (and should be restored after the task).
+    var prepareForTask: (() -> Bool)?
+    /// App delegate hook: bring the hidden windows back when the task ends.
+    var restoreAfterTask: (() -> Void)?
     /// Keep running when the main window is closed (off by default: closing
     /// the main window stops automation unless the user explicitly opts in).
     @Published var keepRunningOnClose: Bool {
@@ -551,7 +568,9 @@ final class AppState: ObservableObject {
         driveConsent = d.bool(forKey: "driveConsent")
         confirmRisky = d.object(forKey: "confirmRisky") as? Bool ?? true
         let storedCountdown = d.object(forKey: "countdown") as? Int ?? 3
-        countdown = min(10, max(1, storedCountdown))
+        let safeCountdown = min(10, max(3, storedCountdown))
+        if safeCountdown != storedCountdown { d.set(safeCountdown, forKey: "countdown") }
+        countdown = safeCountdown
         showBuddy = d.object(forKey: "showBuddy") as? Bool ?? true
         followCursor = d.object(forKey: "followCursor") as? Bool ?? true
         speed = d.object(forKey: "speed") as? Double ?? 0.5
@@ -842,8 +861,19 @@ final class AppState: ObservableObject {
         return "\(p.name) needs a key. Paste it in Settings > Models."
     }
 
-    var current: TaskRecord? { tasks.first { $0.state == "active" } }
-    var recent: [TaskRecord] { Array(tasks.filter { $0.state != "active" }.prefix(3)) }
+    /// The active task of THIS brain session. A record an earlier session or
+    /// crashed app left "active" must not keep Start/Pause disabled forever.
+    var current: TaskRecord? {
+        if status == .connected, let brainSession, let i = TaskBook.activeIndex(session: brainSession, in: tasks) {
+            return tasks[i]
+        }
+        if status == .connected, brainSession != nil { return nil }
+        return tasks.first { $0.state == "active" }
+    }
+    var recent: [TaskRecord] {
+        let active = current?.id
+        return Array(tasks.filter { $0.state != "active" || $0.id != active }.prefix(3))
+    }
 
     // MARK: - Session
 
@@ -992,6 +1022,11 @@ final class AppState: ObservableObject {
 
     func failPending(_ why: String) {
         pendingText.removeAll()
+        pendingTaskStarts.removeAll()
+        pendingStartFallback?.cancel()
+        pendingStartFallback = nil
+        transcribing = false
+        restoreAfterTaskIfNeeded()
         if firstLook {
             firstLookState = .failed(why)
             endFirstLook()
@@ -1053,6 +1088,10 @@ final class AppState: ObservableObject {
         status = .connecting
         session = s
         s.start()
+        // The overlay pill's Pause/Stop drive the app's automation state so
+        // Pause remembers the task and restores the main window with Resume.
+        overlay.model.onPause = { [weak self] in self?.pauseAutomation() }
+        overlay.model.onStop = { [weak self] in self?.stopAutomation() }
     }
 
     /// What the app does with a session's events. Separate from opening it,
@@ -1126,6 +1165,19 @@ final class AppState: ObservableObject {
         // mic is open; the stall stop (`checkMicrophoneAudio`) closes it too.
         s.microphoneOpen = { [weak self] in self.map { $0.listening || $0.live } ?? false }
         s.events.task = { [weak self] t in self?.taskUpdated(t) }
+        s.events.frame = { [weak self, weak s] f in
+            guard let self, let s, self.session === s, !self.pendingTaskStarts.isEmpty else { return }
+            // Only a frame whose pixels were captured after we hid our windows
+            // shows the real screen; an in-flight older frame is ignored.
+            let at = f.captured ?? f.ts
+            guard at > self.pendingFrameCutoff else { return }
+            self.flushPendingTaskStarts()
+        }
+        s.events.liveTranscript = { [weak self] t in
+            guard let self, t.role == "user" else { return }
+            self.heardText = t.text
+            self.transcribing = false
+        }
         s.events.commandDone = { [weak self] c, out in
             if c.line.hasPrefix("type ") { self?.insertFinished(ok: out.ok, dryRun: c.mode == InputMode.dryRun.rawValue) }
             self?.commandDone(c, out)
@@ -1135,10 +1187,69 @@ final class AppState: ObservableObject {
             // The overlay shows the short line (ClientSession); when that
             // line could not say it all, the card has the whole reason.
             let n = CompanionNotice.error(code: e.code, message: e.message)
-            if n.full != n.short { self?.showProblem(n.full) }
+            if let self {
+                if e.code.hasPrefix("audio") {
+                    self.transcribing = false
+                    if self.current == nil { self.restoreAfterTaskIfNeeded() }
+                }
+                if n.full != n.short { self.showProblem(n.full) }
+            }
         }
         s.events.clock = { [weak self] c in self?.clock(c) }
         s.events.log = { NSLog("Kamfall: %@", $0) }
+    }
+
+    private struct PendingTaskStart {
+        let text: String
+        let replay: Bool
+    }
+    private var pendingTaskStarts: [PendingTaskStart] = []
+    private var pendingStartFallback: DispatchWorkItem?
+    private var pendingFrameCutoff: Double = 0
+    private var steppedAsideForTask = false
+
+    /// Hide Kamfall's main window/popover before acting so the screenshot is
+    /// the real screen and the model's clicks cannot land on our own window.
+    @discardableResult
+    private func stepAsideForTask() -> Bool {
+        let hid = prepareForTask?() ?? false
+        if hid { steppedAsideForTask = true }
+        return hid
+    }
+
+    private func restoreAfterTaskIfNeeded() {
+        guard steppedAsideForTask else { return }
+        steppedAsideForTask = false
+        restoreAfterTask?()
+    }
+
+    private func flushPendingTaskStarts() {
+        pendingStartFallback?.cancel()
+        pendingStartFallback = nil
+        let starts = pendingTaskStarts
+        pendingTaskStarts.removeAll()
+        for start in starts {
+            guard let session, status == .connected, disclosureAccepted else {
+                pendingText.append(PendingText(text: start.text, replay: start.replay))
+                if status != .connected && status != .connecting { connect() }
+                continue
+            }
+            session.sendText(start.text, replay: start.replay)
+        }
+    }
+
+    /// Send after the capture's next frame: the main window was just hidden,
+    /// so that frame shows the real screen, not Kamfall's window.
+    private func sendAfterFreshFrame(_ text: String, replay: Bool, session: ClientSession) {
+        pendingTaskStarts.append(PendingTaskStart(text: text, replay: replay))
+        pendingFrameCutoff = session.clock.now() - 0.03
+        session.refreshState()
+        session.refreshFrame()
+        if pendingStartFallback == nil {
+            let work = DispatchWorkItem { [weak self] in self?.flushPendingTaskStarts() }
+            pendingStartFallback = work
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.6, execute: work)
+        }
     }
 
     /// `replay`: History's "Replay in Dry-run". The title may have been written
@@ -1147,14 +1258,23 @@ final class AppState: ObservableObject {
     func ask(_ text: String, replay: Bool = false) {
         let t = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !t.isEmpty else { return }
-        if !replay { pausedTaskTitle = nil }
+        if !replay {
+            pausedTaskTitle = nil
+            lastActiveTaskTitle = nil
+        }
+        transcribing = false
         // Name a missing permission now, instead of sending a request no frame can follow.
         if let problem = checkReadiness(for: .typed) {
             notify(CompanionNotice(short: problem.short, full: problem.full), state: .error)
             return  // the draft stays, so the request can be sent again once it is fixed
         }
+        let hid = stepAsideForTask()
         if let session, status == .connected, disclosureAccepted {
-            session.sendText(t, replay: replay)  // also resumes input after a stop
+            if hid && (session.config.captureEnabled || session.config.blankFrames) {
+                sendAfterFreshFrame(t, replay: replay, session: session)
+            } else {
+                session.sendText(t, replay: replay)  // also resumes input after a stop
+            }
         } else {
             // Sent once the session is up (the brain may take a few seconds to start).
             pendingText.append(PendingText(text: t, replay: replay))
@@ -1291,20 +1411,24 @@ final class AppState: ObservableObject {
 
     func stop() {
         pendingText.removeAll()  // a request still waiting for the brain is dropped too
+        pendingTaskStarts.removeAll()
+        pendingStartFallback?.cancel()
+        pendingStartFallback = nil
         session?.userStop()
         cancelFirstLook("Stopped before it finished.")
     }
 
     // MARK: - Main window automation controls
 
-    var isRunning: Bool { current != nil }
-    var isPaused: Bool { pausedTaskTitle != nil && current == nil }
+    var isRunning: Bool { status == .connected && current != nil }
+    var isPaused: Bool { pausedTaskTitle != nil && !isRunning }
 
     /// Start the typed command (or the draft in the main window).
     func startAutomation(_ text: String? = nil) {
         let cmd = (text ?? draft).trimmingCharacters(in: .whitespacesAndNewlines)
         guard !cmd.isEmpty else { return }
         pausedTaskTitle = nil
+        heardText = nil
         draft = cmd
         ask(cmd)
     }
@@ -1312,11 +1436,15 @@ final class AppState: ObservableObject {
     /// Pause: stop the active plan immediately and remember what was running so
     /// Resume can ask again from the fresh screen. No actions run while paused.
     func pauseAutomation() {
-        if let title = current?.title, !title.isEmpty {
+        if let title = current?.title ?? lastActiveTaskTitle, !title.isEmpty {
             pausedTaskTitle = title
+        } else if pausedTaskTitle == nil {
+            let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !text.isEmpty { pausedTaskTitle = text }
         }
         stop()
         overlay.model.set(state: .paused, text: "Paused")
+        restoreAfterTaskIfNeeded()
     }
 
     /// Resume: run the paused task again from the current screen (fresh
@@ -1324,6 +1452,8 @@ final class AppState: ObservableObject {
     func resumeAutomation() {
         guard let title = pausedTaskTitle, !title.isEmpty else { return }
         pausedTaskTitle = nil
+        transcribing = false
+        heardText = nil
         ask(title, replay: true)
     }
 
@@ -1331,10 +1461,13 @@ final class AppState: ObservableObject {
     /// clears paused state, closes mic audio and never auto-restarts.
     func stopAutomation() {
         pausedTaskTitle = nil
-        if listening { stopListening() }
+        lastActiveTaskTitle = nil
+        transcribing = false
+        if listening { cancelListening() }
         if live { setLive(false) }
         stop()
-        overlay.model.set(state: .paused, text: "Stopped")
+        overlay.model.set(state: .idle, text: "")
+        restoreAfterTaskIfNeeded()
     }
 
     /// Ends a first look that did not finish (Stop, a mode change).
@@ -1503,6 +1636,8 @@ final class AppState: ObservableObject {
     func startListening() {
         session?.stopSpeaking()  // the talk shortcut silences Freefall at once
         guard !listening, !live else { return }
+        transcribing = false
+        heardText = nil
         guard disclosureAccepted else { needsDisclosure = true; showDisclosure(); return }
         // A denied microphone records silence: say so instead of showing Listening.
         if let problem = checkReadiness(for: .spoken) {
@@ -1529,8 +1664,23 @@ final class AppState: ObservableObject {
         mic.stop()
         endAudioCapture()
         listening = false
+        // Step off the screen before the recording ends: the screenshot the
+        // planner gets after transcription shows the real app, not our window.
+        _ = stepAsideForTask()
+        session?.refreshFrame()
         session?.endAudio()
-        overlay.model.set(state: .thinking)
+        transcribing = true
+        overlay.model.set(state: .thinking, text: "Transcribing")
+    }
+
+    /// Stop the microphone while cancelling the request (Stop button): the
+    /// partial recording is not sent for transcription.
+    private func cancelListening() {
+        mic.stop()
+        endAudioCapture()
+        listening = false
+        transcribing = false
+        overlay.model.setMicLevel(0)
     }
 
     // MARK: - Companion: microphone, answer, memory
@@ -1628,6 +1778,9 @@ final class AppState: ObservableObject {
 
     /// Task ids of this session already in memory (ids restart per brain session).
     var rememberedTaskIDs = Set<String>()
+    /// Off in unit tests that drive task updates, so they never rewrite the
+    /// user's real history.json.
+    var historyPersistenceEnabled = true
 
     func remember(task: String) {
         memory.record(task: task)
@@ -1652,13 +1805,29 @@ final class AppState: ObservableObject {
 
     func taskUpdated(_ t: TaskUpdated) {
         TaskBook.update(t, session: brainSession, mode: effectiveMode.rawValue, in: &tasks)
+        if t.state == "active" {
+            transcribing = false
+            if !t.title.isEmpty { lastActiveTaskTitle = t.title }
+        }
         // Task ids restart with each brain session; this set is cleared on connect.
         if MemoryPolicy.remembers(t, memoryOn: companion.memoryEnabled, firstRun: forcedMode != nil),
            rememberedTaskIDs.insert(t.task_id).inserted {
             remember(task: t.title)
         }
-        HistoryStore.save(tasks, session: brainSession)
+        if historyPersistenceEnabled { HistoryStore.save(tasks, session: brainSession) }
         demoProgress(t)
+        if t.state == "done" || t.state == "stopped", current == nil {
+            // When a task finishes cleanly in Drive or Background (e.g. "open FL Studio"
+            // or "open Safari and look up X"), keep the user in the target app instead
+            // of yanking focus back to Kamfall. Bring the main window back on Pause,
+            // Stop, errors, or dry-runs.
+            let keepTargetFocused = t.state == "done" && effectiveMode != .dryRun
+            if keepTargetFocused {
+                steppedAsideForTask = false
+            } else {
+                restoreAfterTaskIfNeeded()
+            }
+        }
     }
 
     func commandDone(_ c: WireCommand, _ out: ExecOutcome) {
@@ -1675,7 +1844,7 @@ final class AppState: ObservableObject {
         tasks[i].steps[j].act = c.disp
         tasks[i].steps[j].app = c.app
         tasks[i].steps[j].check = c.fb
-        HistoryStore.save(tasks, session: brainSession)
+        if historyPersistenceEnabled { HistoryStore.save(tasks, session: brainSession) }
     }
 }
 

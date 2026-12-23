@@ -3,6 +3,7 @@
 import base64
 import math
 import os
+import sys
 import uuid
 from contextlib import suppress
 from io import BytesIO
@@ -20,6 +21,16 @@ from ..platforms import resolve_platform
 from ..act.keys import normalize_key
 from ..safety.gate import MODIFIER_KEYS, SafetyGate, _unside
 from ..tasks.routines import Recording
+from ..typed_text import scrub
+
+
+def diag(line: str) -> None:
+    """One safe line on stderr (kept in brain.log). Callers pass verbs and
+    error codes, never typed values; scrub is the backstop."""
+    try:
+        print(scrub(line), file=sys.stderr, flush=True)
+    except Exception:
+        pass
 
 
 def target(cmd, frame):
@@ -182,6 +193,7 @@ class WireGate(SafetyGate):
         # asks even with confirmations off.
         if verdict.force and verdict.reason != target:
             what += f" ({verdict.reason})"
+        diag(f"confirm requested: {cmd.verb} ({verdict.reason})")
         approved = await s.request(
             key,
             "confirm.request",
@@ -191,6 +203,7 @@ class WireGate(SafetyGate):
             summary=what + (" (held: " + ", ".join(sorted(self.held)) + ")" if self.held else ""),
             countdown_s=60,
         )
+        diag(f"confirm {cmd.verb}: {'approved' if approved is True else 'not approved'}")
         await s.label("Working")
         return approved is True
 
@@ -511,6 +524,20 @@ class SessionBrain(Brain):
             el["dialog"] = context
         return el
 
+    @staticmethod
+    def _failure_reason(cmd, error, timing) -> str:
+        """A short, user-readable stop reason. Uses only the verb and the
+        error/verdict reason, never cmd.raw (which may hold typed text)."""
+        forced = timing.extra.get("stop_reason")
+        if forced:
+            return str(forced)[:300]
+        if error:
+            if error.startswith("denied:"):
+                return f"{cmd.verb} {error}"[:300]
+            return f"{cmd.verb} failed: {error}"[:300]
+        reason = timing.extra.get("verdict_reason") or "denied"
+        return f"{cmd.verb} denied: {reason}"[:300]
+
     async def _dispatch(self, cmd, timing, frame, assessment=None, plan=None):
         if cmd.verb == "point" or self.refuses(cmd):
             # Not sent to the client: the pointer lane returns lines, and each
@@ -570,6 +597,10 @@ class SessionBrain(Brain):
             # A previous click may have succeeded. Its screen cannot verify the refused step.
             self._refused_turn = True
             self.interrupt("command rejected")
+            if error:
+                diag(f"command {cmd.verb} failed: {error}")
+            elif timing.extra.get("verdict") == "deny":
+                diag(f"command {cmd.verb} denied: {timing.extra.get('verdict_reason') or 'safety gate'}")
             if error == "stale_target":
                 if not await s.ring.wait_for(lambda f: f.seq > frame.seq, 5):
                     self.killswitch.trigger("no fresh frame")
@@ -579,7 +610,7 @@ class SessionBrain(Brain):
                 self._recoveries += 1
                 self.feedback.append(f"{cmd.raw} did not run ({error.split(':')[0]}): {hint}")
             else:
-                self.killswitch.trigger(timing.extra.get("stop_reason") or "command failed or denied")
+                self.killswitch.trigger(self._failure_reason(cmd, error, timing))
         elif cmd.verb == "note":
             await s.publish_tasks()
         elif cmd.verb in MUTATING:
@@ -618,7 +649,7 @@ class SessionBrain(Brain):
             self._recoveries += 1
             self.feedback.append(why)
         else:
-            self.killswitch.trigger("command failed or denied")
+            self.killswitch.trigger(f"type refused: too long ({len(cmd.args['text'])} characters)")
         return True
 
     async def report(self, timing):
