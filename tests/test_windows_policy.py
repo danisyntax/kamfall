@@ -362,7 +362,7 @@ def test_cli_dry_run_on_secondary_monitor(monkeypatch, tmp_path, capsys):
     assert regions[0] == {"left": -1280, "top": -80, "width": 1280, "height": 720}
     output = capsys.readouterr().out
     assert "dry-run (nothing is injected)" in output
-    assert "mouse_move(-639.5,280.5)" in output
+    assert "mouse_move(-479.4,370.6)" in output
 
 
 def test_windows_cannot_disable_live_hooks(monkeypatch, capsys):

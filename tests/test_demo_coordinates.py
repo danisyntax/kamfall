@@ -20,9 +20,9 @@ def reply(provider, *images):
 @pytest.mark.parametrize(
     "display, target",
     [
-        ((3840, 1080), (640, 180)),
-        ((5120, 1440), (640, 180)),
-        ((1080, 2400), (288, 640)),
+        ((3840, 1080), (512, 144)),
+        ((5120, 1440), (512, 144)),
+        ((1080, 2400), (230, 512)),
         ((640, 481), (320, 240)),
         ((1, 1), (0, 0)),
         ((641, 361), (640, 360)),
@@ -32,7 +32,7 @@ def reply(provider, *images):
 def test_demo_fits_latest_frame(monkeypatch, display, target):
     monkeypatch.delenv("FREEFALL_FAKE_SCRIPT_FILE", raising=False)
     provider = create("demo", None)
-    w, h = fit_size(*display, 1280)
+    w, h = fit_size(*display, 1024)
     normal = Frame(b"", 1280, 720, 0)
     script = reply(provider, normal, Frame(b"", w, h, 1))
     commands = parse_all(script, width=w, height=h)

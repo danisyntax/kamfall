@@ -4,12 +4,13 @@ import base64
 import math
 import os
 import sys
+import time
 import uuid
 from contextlib import suppress
 from io import BytesIO
 
 from PIL import Image
-from .. import draw
+from .. import apps, draw
 from ..act.quartz import DryRunBackend
 from ..act.events import sync_held
 from ..act.executor import Executor, ExecResult
@@ -19,7 +20,7 @@ from ..commands import COORD_VERBS, ELEMENT_REF_VERBS, GUIDE_VERBS, MUTATING, Co
 from ..elements import _clean_text
 from ..platforms import resolve_platform
 from ..act.keys import normalize_key
-from ..safety.gate import MODIFIER_KEYS, SafetyGate, _unside
+from ..safety.gate import MODIFIER_KEYS, SafetyGate, _unside, command_element, presses_focus
 from ..tasks.routines import Recording
 from ..typed_text import scrub
 
@@ -194,18 +195,57 @@ class WireGate(SafetyGate):
         if verdict.force and verdict.reason != target:
             what += f" ({verdict.reason})"
         diag(f"confirm requested: {cmd.verb} ({verdict.reason})")
+        # The client pill counts down the user's setting (3-10 s); give it 2 s
+        # grace and cap the brain wait at 15 s so a closed or dead client never
+        # blocks a task for a minute.
+        client_countdown = getattr(s, "confirm_countdown", 10.0)
+        try:
+            client_countdown = float(client_countdown)
+        except (TypeError, ValueError):
+            client_countdown = 10.0
+        if not math.isfinite(client_countdown) or client_countdown <= 0:
+            client_countdown = 10.0
+        countdown = min(15.0, max(3.0, client_countdown) + 2.0)
         approved = await s.request(
             key,
             "confirm.request",
-            60,
+            countdown + 1.0,
             confirm_id=key,
-            cmd_id=s.cmd_id,
+            cmd_id=getattr(s, "cmd_id", None),
             summary=what + (" (held: " + ", ".join(sorted(self.held)) + ")" if self.held else ""),
-            countdown_s=60,
+            countdown_s=countdown,
         )
-        diag(f"confirm {cmd.verb}: {'approved' if approved is True else 'not approved'}")
+        if approved is None:
+            diag(f"confirm {cmd.verb}: no answer in time, nothing was done")
+        else:
+            diag(f"confirm {cmd.verb}: {'approved' if approved is True else 'not approved'}")
         await s.label("Working")
         return approved is True
+
+    async def assess(self, cmd, frame=None, context="", under="", targets=(), held=(), allow_fast=True,
+                     app=None, screen=(), blind=""):
+        s = self.s
+        focus_line = (
+            cmd.verb in ("press", "hold", "type", "el_type")
+            and command_element(cmd) is None
+            and (
+                presses_focus(cmd)
+                or (cmd.verb in ("type", "el_type") and any(c in cmd.args.get("text", "") for c in " \n\r"))
+                or blind == "the focused element is unknown"
+            )
+        )
+        needs_focus = focus_line and (blind == "the focused element is unknown" or not list(targets))
+        if needs_focus and not getattr(s, "local", True) and "focus.query" in getattr(s, "capabilities", set()):
+            fresh = await _fresh_focus(s)
+            if fresh:
+                if blind == "the focused element is unknown":
+                    blind = ""
+                if fresh not in list(targets):
+                    targets = [*targets, fresh]
+        kwargs = dict(under=under, targets=targets, held=held, app=app, screen=screen, blind=blind)
+        if not allow_fast:
+            kwargs["allow_fast"] = False
+        return await super().assess(cmd, frame, context, **kwargs)
 
     async def finalize(self, cmd, v):
         v = self.ordered_verdict(cmd, v)
@@ -390,7 +430,7 @@ class WireSink(Executor):
 # unknown still stops the task, and so does every refusal in Drive mode, where
 # the real pointer and keyboard are in play.
 # What a client's `observed.open` may say an `open` opened (docs/PROTOCOL.md).
-OPEN_KINDS = frozenset({"app", "folder", "url", "draft"})
+OPEN_KINDS = frozenset({"app", "folder", "file", "url", "draft"})
 
 RECOVERY_HINTS = {
     "no_target_app": 'no app is receiving input yet. Write open "App name" for the app you need, or click '
@@ -419,9 +459,16 @@ def _cmd_serial(cmd_id) -> int:
 
 def recoverable(error, mode):
     """The planner hint for a client refusal it may recover from, else None."""
-    if not isinstance(error, str) or mode not in ("background", "dry-run"):
+    if not isinstance(error, str):
         return None
-    return RECOVERY_HINTS.get(error.split(":")[0].strip())
+    code = error.split(":")[0].strip()
+    # open_not_found posts zero input, so letting the planner pick a matching
+    # app name or fall back to Spotlight is safe in Drive mode too.
+    if code == "open_not_found" and mode in ("background", "dry-run", "drive"):
+        return RECOVERY_HINTS[code]
+    if mode not in ("background", "dry-run"):
+        return None
+    return RECOVERY_HINTS.get(code)
 
 
 def client_to_session(at, frame):
@@ -434,6 +481,35 @@ def client_to_session(at, frame):
     return at + (frame.t - client_ts)
 
 
+async def _fresh_focus(s, timeout: float = 0.3) -> dict | None:
+    """Ask the client for keyboard focus right now (focus.query). Writes the
+    answer into s.state['ax_focus'] stamped with the current command, so a
+    following line in the same turn sees it. Returns the gate element dict
+    {role, title?, dialog?} or None when unavailable, secure or failed."""
+    if getattr(s, "local", True) or "focus.query" not in getattr(s, "capabilities", set()):
+        return None
+    key = "fq_" + uuid.uuid4().hex[:16]
+    reply = await s.request(key, "focus.query", timeout, query_id=key, cmd_id=getattr(s, "cmd_id", None))
+    if not isinstance(reply, dict) or reply.get("error") or reply.get("secure") is True:
+        return None
+    role = (_clean_text(reply.get("role")) or "").strip()[:64]
+    if not role:
+        return None
+    title = _clean_text(reply.get("title")) or ""
+    context = _clean_text(reply.get("context")) or ""
+    cmd_id = getattr(s, "cmd_id", None)
+    s.state["ax_focus"] = {"role": role, "title": title, "context": context, "after_cmd": cmd_id}
+    s.state_t = time.monotonic()
+    # A fresh read is newer than any focus move that prompted it.
+    s.focus_moved_t = 0.0
+    el: dict = {"role": role}
+    if title:
+        el["title"] = title
+    if context:
+        el["dialog"] = context
+    return el
+
+
 class SessionBrain(Brain):
     recording: Recording | None = None
     _recoveries = 0
@@ -444,6 +520,9 @@ class SessionBrain(Brain):
         if isinstance(self.executor, WireSink):
             self.executor.stopping = self._stopping
             self.executor.releasing = lambda: self._releasing
+
+    async def fresh_focus(self, timeout: float = 0.3):
+        return await _fresh_focus(self.executor.s, timeout)
 
     def frontmost_app(self):
         """The client's last report (client.state); None in Private mode when
@@ -612,7 +691,16 @@ class SessionBrain(Brain):
                 # The client refused the line and posted nothing: tell the
                 # planner why and let it try another way on the next turn.
                 self._recoveries += 1
-                self.feedback.append(f"{cmd.raw} did not run ({error.split(':')[0]}): {hint}")
+                code = error.split(":")[0].strip()
+                extra = ""
+                if code == "open_not_found" and cmd.verb == "open" and not s.target_app:
+                    if matches := apps.suggest_apps(cmd.args.get("text", "")):
+                        extra = " Closest installed apps: " + ", ".join(matches) + "."
+                    elif s.mode == "drive" and resolve_platform(s.platform) == "macos":
+                        extra = (
+                            " Try Spotlight instead (press cmd+space, wait 300, type the app name, press return)."
+                        )
+                self.feedback.append(f"{cmd.raw} did not run ({code}): {hint}{extra}")
             else:
                 self.killswitch.trigger(self._failure_reason(cmd, error, timing))
         elif cmd.verb == "note":

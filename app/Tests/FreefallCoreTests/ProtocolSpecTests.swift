@@ -53,6 +53,9 @@ import Testing
         "LiveTranscript": { _ = try JSONDecoder().decode(LiveTranscript.self, from: $0) },
         "LiveActivity": { _ = try JSONDecoder().decode(LiveActivity.self, from: $0) },
         "AXQuery": { _ = try JSONDecoder().decode(AXQuery.self, from: $0) },
+        "FocusQuery": { _ = try JSONDecoder().decode(FocusQuery.self, from: $0) },
+        "FocusResult": { _ = try JSONDecoder().decode(FocusResult.self, from: $0) },
+        "InputHeard": { _ = try JSONDecoder().decode(InputHeard.self, from: $0) },
     ]
 
     @Test func everySpecExampleDecodesIntoItsSwiftType() throws {

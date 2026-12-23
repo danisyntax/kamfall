@@ -53,6 +53,14 @@ _TASKY = re.compile(
 )
 _ARTICLE = re.compile(r"^(a|an|the|my|some|this|that|new)\b", re.I)
 _OPEN_NAME = re.compile(r"^[\w .'&+~/-]+$")
+_FIND_MY = re.compile(r"^(?:find|open)\s+my\s+(.+)$", re.I)
+_OPEN_SEARCH = re.compile(r"^open\s+(.+?)\s+and\s+search(?:\s+for)?\s+(.+)$", re.I)
+_SEARCH_APPS = {
+    "apple music": "Apple Music", "music": "Music", "music app": "Music",
+    "safari": "Safari", "finder": "Finder", "notes": "Notes", "mail": "Mail",
+    "app store": "App Store", "system settings": "System Settings",
+    "google chrome": "Google Chrome", "chrome": "Google Chrome",
+}
 _POLITE = re.compile(
     r"^(?:please\s+|hey\s+(?:kamfall|freefall)[,\s]+|(?:kamfall|freefall)[,\s]+|can you\s+|could you\s+)+",
     re.I,
@@ -196,7 +204,7 @@ class InstantError(ValueError):
 
 @dataclass(frozen=True)
 class Intent:
-    kind: str  # open | scroll | press | click | type | repeat
+    kind: str  # open | find | scroll | press | click | type | repeat
     text: str = ""  # open: the name; type: the text
     keys: tuple[str, ...] = ()
     dx: int = 0
@@ -205,6 +213,7 @@ class Intent:
     count: int = 1
     scale: float = 1.0  # repeat: 1 = again, 0.5 = a little more
     pages: float = 0.0  # scroll: signed pages (down > 0); plan() turns it into pixels of the frame
+    query: str = ""  # open_search: text to type into the app's search field
 
 
 def _quoted(s: str) -> str | None:
@@ -240,6 +249,35 @@ def match(
     request = _POLITE.sub("", text.strip())
     if please := _PLEASE_SUFFIX.search(request):
         request = request[: please.start()].rstrip().removesuffix(",")
+    if match_search := _OPEN_SEARCH.fullmatch(request):
+        # "open Apple Music and search for Dead Fresh": open, wait for the
+        # AX search field, focus it, type the query and press Return, all
+        # through the normal safety gate. Falls back to the model when the
+        # app exposes no search field.
+        app_part = match_search[1].strip()
+        query = match_search[2].strip().strip("\"'“”").strip()
+        canon = _SEARCH_APPS.get(app_part.lower())
+        if (
+            canon
+            and query
+            and query.lower() != "for"
+            and len(query) <= MAX_TYPE_CHARS
+            and "\n" not in query
+            and query.isprintable()
+        ):
+            return Intent("open_search", text=canon, query=query)
+    if match_find := _FIND_MY.fullmatch(request):
+        # "open my Dead Fresh FLP" / "find my tax return file": a local,
+        # read-only Spotlight lookup resolved before any model call.
+        is_find = match_find.group(0).lower().startswith("find")
+        q = match_find[1].strip().strip("\"'“”")
+        explicit = bool(re.search(r"\s+(?:file|project|folder)$", q, re.I))
+        q = re.sub(r"\s+(?:file|project|folder)$", "", q, flags=re.I).strip()
+        last = q.split()[-1].lower().lstrip(".") if q.split() else ""
+        from .find import DOCUMENT_EXTENSIONS
+        looks_file = last in DOCUMENT_EXTENSIONS
+        if (is_find or explicit or looks_file) and q and len(q) <= 120 and "\n" not in q and not _ARTICLE.match(q):
+            return Intent("find", text=q)
     if match_switch := re.fullmatch(r"(?:switch\s+to|go\s+to|bring\s+up|focus)\s+(.+)", request, re.I):
         # Exact app-switch shortcut ("switch to FL Studio"): opens/activates
         # the app directly with zero model round-trip, like OpenSky.

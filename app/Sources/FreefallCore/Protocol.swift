@@ -12,6 +12,7 @@ public enum EventType {
     public static let taskDismiss = "task.dismiss"
     public static let taskFinish = "task.finish"
     public static let confirmReply = "confirm.reply"
+    public static let focusResult = "focus.result"
     public static let clientState = "client.state"
     public static let mediaFrameMeta = "media.frame.meta"
     public static let liveStart = "live.start"
@@ -30,6 +31,8 @@ public enum EventType {
     public static let liveTranscript = "live.transcript"
     public static let liveActivity = "live.activity"
     public static let axQuery = "ax.query"
+    public static let focusQuery = "focus.query"
+    public static let inputHeard = "input.heard"
     public static let sessionCreated = "session.created"
     public static let labelUpdated = "computer.label.updated"
     public static let commands = "computer.commands"
@@ -116,12 +119,15 @@ public struct SessionCreate: Codable, Equatable, Sendable {
     /// false: the user turned confirmations off; the brain asks only before
     /// quitting an app or closing a window or tab.
     public var confirmations: Bool?
+    /// How long the app's confirmation pill counts down (seconds).
+    public var confirm_countdown: Double?
     /// Optional features this client implements: "ax.query", "live", "voice.out",
     /// "draw" (shapes, ink and the answer card), "draw.visible" (drawings are in the frames).
     public var capabilities: [String]?
 
     public init(client: String = Freefall.clientName, displays: [DisplayInfo], mode: InputMode, inputBackend: String, targetApp: String? = nil,
                 capture: CaptureMode = .defaultMode, confirmations: Bool = true,
+                confirmCountdown: Double? = nil,
                 capabilities: [String]? = Freefall.capabilities) {
         self.client = client
         self.displays = displays
@@ -131,6 +137,7 @@ public struct SessionCreate: Codable, Equatable, Sendable {
         self.target_app = targetApp
         self.capture = capture.rawValue
         self.confirmations = confirmations ? nil : false
+        self.confirm_countdown = confirmCountdown
         self.capabilities = capabilities
     }
 }
@@ -461,8 +468,10 @@ public struct FrameMeta: Codable, Equatable, Sendable {
     /// ts). The brain counts a frame captured after a command's `at` as
     /// showing it, even when the frame arrives before the acknowledgement.
     public var captured: Double?
+    /// On-device OCR regions read from this frame when AX has few elements.
+    public var ocr: [String]? = nil
     public init(seq: UInt32, width: Int, height: Int, display: UInt32, scale: Double, changedRect: [Int]?, region: [Double]? = nil,
-                windows: Int? = nil, captured: Double? = nil) {
+                windows: Int? = nil, captured: Double? = nil, ocr: [String]? = nil) {
         self.seq = seq
         self.width = width
         self.height = height
@@ -472,6 +481,7 @@ public struct FrameMeta: Codable, Equatable, Sendable {
         self.region = region
         self.windows = windows
         self.captured = captured
+        self.ocr = ocr
     }
 }
 
@@ -615,6 +625,44 @@ public struct InkDraw: Codable, Equatable, Sendable {
     }
 }
 
+public struct FocusQuery: Codable, Equatable, Sendable {
+    public var query_id: String
+    public var cmd_id: String?
+    public init(queryID: String, cmdID: String? = nil) {
+        query_id = queryID
+        cmd_id = cmdID
+    }
+}
+
+public struct FocusResult: Codable, Equatable, Sendable {
+    public var query_id: String
+    public var role: String?
+    public var title: String?
+    public var context: String?
+    public var secure: Bool?
+    public var error: String?
+    public init(queryID: String, role: String? = nil, title: String? = nil, context: String? = nil,
+                secure: Bool? = nil, error: String? = nil) {
+        query_id = queryID
+        self.role = role
+        self.title = title
+        self.context = context
+        self.secure = secure
+        self.error = error
+    }
+}
+
+public struct InputHeard: Codable, Equatable, Sendable {
+    public var text: String
+    public var final: Bool
+    public var ms: Double?
+    public init(text: String, final: Bool, ms: Double? = nil) {
+        self.text = text
+        self.final = final
+        self.ms = ms
+    }
+}
+
 public struct SayEvent: Codable, Equatable, Sendable { public var text: String }
 
 public struct RoutineStep: Codable, Equatable, Sendable {
@@ -707,13 +755,13 @@ public struct ErrorEvent: Codable, Equatable, Sendable {
 }
 
 public enum Freefall {
-    public static let version = "0.1.0"
+    public static let version = "0.1.1"
     public static let clientName = "Kamfall.app/0.1"
     /// Value put in kCGEventSourceUserData on every event Freefall posts, so the
     /// listen-only tap can tell agent input from user input. Same as the Python core.
     public static let eventTag: Int64 = 0x05C7_D1FE
     public static let defaultBrainURL = "ws://127.0.0.1:8765/v1/session"
-    public static let capabilities = ["ax.query", "ax.elements", "live", "voice.out"]
+    public static let capabilities = ["ax.query", "ax.elements", "live", "voice.out", "focus.query", "heard.text", "heard.partial", "ocr"]
     /// Instant commands that need no model or key (src/freefall/instant.py).
     public static let instantExamples = ["scroll down", "next tab", "zoom in", "open Safari", "again"]
 }

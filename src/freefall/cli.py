@@ -100,7 +100,9 @@ def _config_from_args(args) -> Config:
         "model_timeout_s": getattr(args, "model_timeout", None),
         "connect_timeout_s": getattr(args, "connect_timeout", None),
         "max_transient_retries": getattr(args, "max_transient_retries", None),
+        "first_token_timeout_s": getattr(args, "first_token_timeout", None),
         "max_no_progress": getattr(args, "max_no_progress", None),
+        "vision": getattr(args, "vision_policy", None),
         "max_output_tokens": getattr(args, "max_output_tokens", None),
         "provider_streaming": False if getattr(args, "no_stream", False) else None,
         "ax_first": False if getattr(args, "no_ax_first", False) else None,
@@ -1027,6 +1029,8 @@ async def _run_async(args, cfg: Config) -> int:
             frames_per_turn=cfg.frames_per_turn,
             app_response_timeout_s=cfg.app_response_timeout_s,
             model_timeout_s=cfg.model_timeout_s,
+            first_token_timeout_s=cfg.first_token_timeout_s,
+            vision=cfg.vision,
             max_transient_retries=cfg.max_transient_retries,
             max_no_progress=cfg.max_no_progress,
             coordinate_space=cfg.coordinate_space,
@@ -1585,7 +1589,9 @@ def build_parser() -> argparse.ArgumentParser:
     serve.add_argument("--model-timeout", type=float, help="model response timeout in seconds (default 120)")
     serve.add_argument("--connect-timeout", type=float, help="provider connection timeout in seconds (default 15)")
     serve.add_argument("--max-transient-retries", type=int, help="transient model retries (default 2)")
+    serve.add_argument("--first-token-timeout", type=float, help="first-token timeout in seconds (default 12)")
     serve.add_argument("--max-no-progress", type=int, help="no-progress attempts before the circuit breaker (default 2)")
+    serve.add_argument("--vision", dest="vision_policy", choices=["auto", "always", "off"], help="screenshot policy (default auto)")
     serve.add_argument("--base-url", action="append", metavar="VENDOR=URL", help="override a provider base URL (repeatable)")
     serve.add_argument("--reasoning-effort", help="reasoning effort for providers that support it (e.g. low, medium, high)")
     serve.add_argument("--max-output-tokens", type=int, help="per-provider output token cap (0 = planner default)")

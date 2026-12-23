@@ -95,4 +95,19 @@ import Testing
         #expect(json.contains(#""n":1"#) && json.contains(#""frame_seq":9"#) && !json.contains("enabled") && !json.contains("unchanged"))
         #expect(Freefall.capabilities.contains("ax.elements"))
     }
+
+    @Test func searchAndTextFieldSortFirstAndSurviveTheLimit() {
+        let items = [
+            entry("AXButton", 10, 10, actionable: true, ref: 1),
+            entry("AXButton", 20, 10, actionable: true, ref: 2),
+            entry("AXButton", 30, 10, actionable: true, ref: 3),
+            entry("AXButton", 40, 10, actionable: true, ref: 4),
+            entry("AXSearchField", 10, 80, actionable: true, ref: 5),
+            entry("AXTextArea", 10, 90, actionable: true, ref: 6),
+        ]
+        let (out, cut) = ElementOrdering.numbered(items, limit: 3)
+        #expect(cut)
+        #expect(out.map(\.ref) == [5, 6, 1])
+        #expect(out.map { $0.info.n } == [1, 2, 3])
+    }
 }

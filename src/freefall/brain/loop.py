@@ -71,7 +71,7 @@ from ..typed_text import remember as remember_typed
 from ..typed_text import scrub as scrub_typed
 from ..types import Frame
 from ..platforms import resolve_platform
-from .prompt import build_context, system_prompt
+from .prompt import build_context, is_draw_task, system_prompt
 from .stream_guard import StreamGuard
 
 DEICTIC = re.compile(r"\b(this|that|these|those|here|there|it)\b", re.I)
@@ -225,6 +225,20 @@ def sends_keys(cmd: Command) -> bool:
     return cmd.verb == "hold" and cmd.args.get("key") != "mouse"
 
 
+def _ocr_lines(value) -> list[str] | None:
+    """Up to 40 plain one-line OCR regions from frame metadata."""
+    if not isinstance(value, list):
+        return None
+    out = []
+    for line in value[:40]:
+        if isinstance(line, str) and line.strip() and len(line) <= 200:
+            out.append(" ".join(line.split()))
+    return out or None
+
+
+VISUAL_WORDS = re.compile(r"\b(find|see|where|color|colour|icon|picture|image|video|photo|layout|highlight|looks? like|what(?:.s| is) on)\b", re.I)
+
+
 @dataclass
 class BrainConfig:
     max_turns: int = 20
@@ -233,6 +247,10 @@ class BrainConfig:
     frames_per_turn: int = 1
     app_response_timeout_s: float = 1.5
     open_response_timeout_s: float = 6.0
+    # First-token timeout: a connected stream that stays silent is retried.
+    first_token_timeout_s: float = 12.0
+    # Vision policy: auto (screenshot when it helps), always, off.
+    vision: str = "auto"
     # Jev-style fast AX-only mode: skip screenshot upload when the app exposes
     # an actionable accessibility element table; automatically falls back to
     # screenshots for custom/canvas apps (e.g. FL Studio), retries, or `look`.
@@ -709,6 +727,8 @@ class Brain:
         self._inspected = False  # guide: this turn asked to inspect, so another turn follows
         self._force_screenshot = False  # AX-first: next turn must attach a full screenshot
         self._ax_only_turn = False  # True while the current turn sent no image
+        self._noop_streak = 0  # suspected no-op command results in a row
+        self._last_open_turn: int | None = None
         self._showed = False  # guide: this turn had a line that was not refused
         self._refused_turn = False  # background: a global shortcut was refused, skip the rest of the turn
         # Mouse drawing this turn (commands.MAX_STROKES_PER_TURN, MAX_STROKE_POINTS):
@@ -739,6 +759,7 @@ class Brain:
         self._turn_submits = False  # this turn's last typing was submitted with Return (an installer's "y")
         self._retyped = False  # the last turn typed exactly what the turn before typed
         self._turn_no = 0
+        self.last_activity_t = time.monotonic()
         # Sends that ran, as (turn, what): a later turn sends again only after
         # the user says yes, and so does the same send to the same target in
         # one turn (public #95). `what` is the line, where it landed and the
@@ -1690,8 +1711,15 @@ class Brain:
             self._log("look_requested", turn=timing.turn)
             self._finish_timing(timing)
             return
-        if self._ax_only_turn and cmd.verb in COORD_VERBS and cmd.verb != "inspect":
+        if (
+            self._ax_only_turn
+            and cmd.verb in COORD_VERBS
+            and cmd.verb != "inspect"
+            and self._hit(cmd.args.get("x"), cmd.args.get("y")) is None
+        ):
             # Guard: never execute raw coordinates guessed without a screenshot.
+            # A coordinate on a named element in the table is not blind: the
+            # gate can check what it lands on.
             self._not_run(cmd)
             self._force_screenshot = True
             if assessment is not None:
@@ -1926,12 +1954,20 @@ class Brain:
                 self._opened = None
             else:
                 self._opened = res.opened_app or cmd.args["text"]
+                self._last_open_turn = self._turn_no
             if self.cfg.background and res.opened_kind == "app":
                 # Background never brings an app forward, so the next
                 # screenshot still shows the old app in front. Without this a
                 # model opened the app again and again ("switch to safari"
                 # repeated for 23 s, public benchmark).
                 self.feedback.append(BACKGROUND_OPENED.format(line=cmd.as_written))
+            elif not self.cfg.dry_run and res.opened_kind == "app":
+                # Drive brings the app forward: tell the model explicitly so it
+                # doesn't keep repeating `open "App"` on the next turn.
+                self.feedback.append(
+                    f'{cmd.as_written} succeeded — "{self._opened}" is now open. '
+                    f"Do not run {cmd.as_written} again unless you switch to another app."
+                )
         if res.error:
             timing.extra["error"] = res.error
             self._not_run(cmd)
@@ -2157,16 +2193,30 @@ class Brain:
     def _needs_screenshot(self, frame: Frame, table) -> bool:
         """True when this turn must attach the screenshot JPEG.
 
-        In Jev-style AX-first mode, standard macOS apps with an actionable
-        accessibility element table skip the image upload for speed and cost.
-        Custom/canvas apps (FL Studio), Guide mode, zoom crops, retries,
-        repeats, or explicit `look`/`inspect` requests always attach images.
+        vision=auto keeps the fast AX-only path for rich standard apps but
+        attaches an image whenever it matters: a new app opened on turn 1,
+        a canvas/custom app with few actionable elements, explicit look or
+        inspect, retries, refusals, suspected no-ops, visual task words or
+        periodic re-grounding. vision=always / off override the policy.
         """
-        if not self.cfg.ax_first:
+        mode = str(getattr(self.cfg, "vision", "auto") or "auto").lower()
+        if mode == "always":
             return True
-        if self.cfg.guide or self._force_screenshot or bool(self.extra_images):
+        if mode == "off":
+            return False
+        if getattr(self.cfg, "guide", False) or self._force_screenshot or bool(self.extra_images):
+            return True
+        if not getattr(self.cfg, "ax_first", True):
             return True
         if self._repeat_streak > 0 or getattr(self, "_recoveries", 0) > 0 or self._refused_streak > 0:
+            return True
+        if getattr(self, "_noop_streak", 0) >= 2:
+            return True
+        if self._last_open_turn is not None and self._last_open_turn == self._turn_no - 1:
+            return True
+        if VISUAL_WORDS.search(getattr(self, "task", "") or ""):
+            return True
+        if getattr(self, "_turn_no", 0) and self._turn_no % 4 == 0:
             return True
         return not has_actionable_elements(table)
 
@@ -2227,6 +2277,7 @@ class Brain:
             guide=self.cfg.guide,
             app_notes=self.app_notes.for_app(self.notes_app()) if self.app_notes else None,
             frontmost=self.frontmost_app(),
+            ocr=_ocr_lines(frame.meta.get("ocr")),
         )
         needs_img = self._needs_screenshot(frame, table)
         ax_only = not needs_img
@@ -2254,6 +2305,7 @@ class Brain:
             app_client=self.cfg.app_client,
             draw=self.cfg.draw,
             draw_visible=self.cfg.draw_visible,
+            drawing=self.cfg.guide or is_draw_task(self.task),
         )
         messages = [Message("system", prompt), Message("user", context)]
         if ax_only:
@@ -2314,6 +2366,7 @@ class Brain:
         stream = self._timed_stream(
             self.provider.stream(messages, images=images, max_tokens=self.cfg.max_tokens),
             self.cfg.model_timeout_s,
+            getattr(self.cfg, "first_token_timeout_s", 12.0),
         )
         line_start: float | None = None
         stopped = False
@@ -2393,6 +2446,7 @@ class Brain:
                     break
                 if not chunk:
                     continue
+                self.last_activity_t = time.monotonic()
                 text_parts.append(chunk)
                 if line_start is None and chunk.strip():
                     line_start = now
@@ -2411,7 +2465,7 @@ class Brain:
                 elif not guard.text.strip() and not self._stopping():
                     # A stream of role or usage events can end normally. Sending
                     # the screen again with command feedback would waste a turn.
-                    raise ProviderError("the planner returned no text")
+                    raise ProviderError("the planner returned no text", transient=True)
                 elif getattr(getattr(self.provider, "timing", None), "truncated", False) and parser.buffer.strip():
                     # The reply stopped at the token limit in the middle of a
                     # line: `click 640 300` cut to `click 640 3` is a valid
@@ -2484,23 +2538,47 @@ class Brain:
         # The dispatcher may have stopped after the provider's last chunk.
         return n_cmds, stopped or self.killswitch.stopped
 
-    async def _timed_stream(self, stream, timeout_s: float):
-        """Enforce the configured model response timeout per request while
-        passing deltas through unchanged, and close the stream on timeout."""
-        deadline = asyncio.get_running_loop().time() + max(0.1, timeout_s)
+    async def _timed_stream(self, stream, timeout_s: float, first_token_timeout_s: float | None = None):
+        """Enforce the model response timeout per request, and a shorter
+        first-token timeout so a connected stream that stays silent is retried
+        quickly instead of hanging for the whole timeout."""
+        loop = asyncio.get_running_loop()
+        start = loop.time()
+        deadline = start + max(0.1, timeout_s)
+        first = start + max(0.1, first_token_timeout_s if first_token_timeout_s else timeout_s)
         it = stream.__aiter__()
+        got_token = False
         try:
             while True:
-                remaining = deadline - asyncio.get_running_loop().time()
+                now = loop.time()
+                remaining = deadline - now
                 if remaining <= 0:
-                    raise ProviderError(f"the planner did not answer within {timeout_s:g} s")
+                    raise ProviderError(f"the planner did not answer within {timeout_s:g} s", transient=True)
+                window = remaining
+                if not got_token:
+                    first_remaining = first - now
+                    if first_remaining <= 0:
+                        raise ProviderError(
+                            f"the planner did not start answering within {first_token_timeout_s:g} s",
+                            transient=True,
+                        )
+                    window = min(window, first_remaining)
                 try:
-                    async with asyncio.timeout(remaining):
+                    async with asyncio.timeout(window):
                         chunk = await anext(it)
                 except StopAsyncIteration:
                     return
                 except TimeoutError:
+                    if loop.time() >= deadline:
+                        raise ProviderError(f"the planner did not answer within {timeout_s:g} s", transient=True) from None
+                    if not got_token:
+                        raise ProviderError(
+                            f"the planner did not start answering within {first_token_timeout_s:g} s",
+                            transient=True,
+                        ) from None
                     raise ProviderError(f"the planner did not answer within {timeout_s:g} s") from None
+                if chunk:
+                    got_token = True
                 yield chunk
         finally:
             aclose = getattr(it, "aclose", None)
@@ -2875,8 +2953,16 @@ class Brain:
                 self._last_dispatch_t, timeout, client_t=self._last_dispatch_client_t
             )
             moved = self._moved_since_mutation(self._last_posted_client_t)
+            if changed is not None or moved:
+                self._noop_streak = 0
             if changed is None and not moved and self._last_mutating_cmd is not None:
                 cmd = self._last_mutating_cmd
+                if cmd.verb in ("click", "double", "el_press") or (
+                    cmd.verb == "press" and bool(set(cmd.args.get("keys", ())) & {"return", "space"})
+                ):
+                    self._noop_streak += 1
+                else:
+                    self._noop_streak = 0
                 if cmd.verb == "press" and "return" in cmd.args.get("keys", []):
                     no_change = True
                     self.feedback.append(

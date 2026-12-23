@@ -71,8 +71,24 @@ public enum ElementOrdering {
     /// order; capped at `limit` and numbered from 1. Returns the entries and
     /// whether any were cut.
     public static func numbered<Ref>(_ items: [ElementEntry<Ref>], limit: Int = defaultLimit) -> ([ElementEntry<Ref>], Bool) {
+        func isField(_ role: String) -> Bool {
+            role == "AXSearchField" || role == "AXTextField" || role == "AXTextArea" || role == "AXComboBox"
+                || role == "AXSecureTextField" || role.lowercased().contains("textfield") || role.lowercased().contains("searchfield")
+        }
         func group(_ e: ElementEntry<Ref>) -> Int {
-            (e.info.layer == nil ? 3 : 0) + (e.actionable ? (e.snapshot.enabled ? 0 : 1) : 2)
+            // Open containers first, then search/text fields (the most likely
+            // target, often hidden by the cap), then other actionable
+            // controls, then text/images.
+            let layer = e.info.layer == nil ? 1 : 0
+            let rank: Int
+            if e.actionable && isField(e.info.role) {
+                rank = e.snapshot.enabled ? 0 : 1
+            } else if e.actionable {
+                rank = e.snapshot.enabled ? 2 : 3
+            } else {
+                rank = 4
+            }
+            return layer * 10 + rank
         }
         let sorted = items.enumerated().sorted { a, b in
             let ka = (group(a.element), a.element.info.y / 8, a.element.info.x, a.offset)

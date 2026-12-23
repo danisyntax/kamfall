@@ -74,6 +74,12 @@ public struct SessionConfig {
     /// on by default). Full-screen capture only: Private mode frames never
     /// hold the drawing layer.
     public var drawingsVisible = true
+    /// Interim voice captions while the talk key is held (Settings > Voice).
+    public var liveCaptions = true
+    /// Show user's words / step / answer captions under the pointer.
+    public var captions = true
+    /// On-device OCR grounding for canvas apps (AX few elements).
+    public var ocr = true
     public init() {}
 }
 
@@ -106,6 +112,7 @@ public struct SessionEvents {
     public var frame: (CapturedFrame) -> Void = { _ in }
     public var liveState: (LiveState) -> Void = { _ in }
     public var liveTranscript: (LiveTranscript) -> Void = { _ in }
+    public var heard: (InputHeard) -> Void = { _ in }
     public var liveActivity: (LiveActivity) -> Void = { _ in }
     public var axQuery: (AXQuery, Int, Double) -> Void = { _, _, _ in }  // (query, elements, ms)
     /// A point or ink line was shown on the overlay.
@@ -123,6 +130,8 @@ public final class ClientSession {
     /// Live voice playback, copied from `config` so turning spoken replies off
     /// in Settings silences the session that is already open.
     public var speakLive: Bool { didSet { if oldValue, !speakLive { voice.flush() } } }
+    /// On-device OCR for canvas apps (Settings > Automation).
+    public var ocrEnabled: Bool
     public var events = SessionEvents()
     public let clock = SessionClock()
     public let executor: Executor
@@ -209,6 +218,9 @@ public final class ClientSession {
     public init(config: SessionConfig, overlay: OverlayController? = nil) {
         self.config = config
         confirmCountdown = config.confirmCountdown
+        ocrEnabled = config.ocr
+        overlay?.model.captionsEnabled = config.captions
+        overlay?.model.liveCaptionsEnabled = config.liveCaptions
         speakLive = config.speakLive
         self.overlay = overlay
         executor = Executor(mode: config.mode, targetApp: config.targetApp, clock: clock)
@@ -256,6 +268,7 @@ public final class ClientSession {
     func escapePressed() {
         stopSpeaking()
         overlay?.model.clearInk()
+        overlay?.model.clearCaptions()
         overlay?.drawing.store.clear(byUser: true)
     }
 
@@ -345,7 +358,8 @@ public final class ClientSession {
     func opened() {
         let displays = Displays.all().map(Displays.info)
         let create = SessionCreate(displays: displays, mode: config.mode, inputBackend: executor.inputBackend, targetApp: config.targetApp,
-                                   capture: config.captureMode, confirmations: config.confirmations, capabilities: capabilities)
+                                   capture: config.captureMode, confirmations: config.confirmations,
+                                   confirmCountdown: confirmCountdown, capabilities: capabilities)
         var data = (try? JSONValue.from(create)) ?? [:]
         if case .object(var o) = data {
             o["drive_consent"] = .bool(config.driveConsent)
@@ -523,6 +537,13 @@ public final class ClientSession {
         publishState(force: true)
     }
 
+    /// Live settings changes: captions, interim captions and OCR.
+    public func setDisplay(captions: Bool, liveCaptions: Bool, ocr: Bool) {
+        overlay?.model.captionsEnabled = captions
+        overlay?.model.liveCaptionsEnabled = liveCaptions
+        ocrEnabled = ocr
+    }
+
     /// `replay: true` (History's replay) asks the brain to start it as a
     /// model task: the title may be model text, so it is never remembered.
     public func sendText(_ text: String, replay: Bool = false) {
@@ -662,6 +683,38 @@ public final class ClientSession {
         voice.flush()
     }
 
+    /// Answer `focus.query` with what has keyboard focus right now, read on
+    /// the AX queue (not the lazy 0.6 s state timer). Password fields report
+    /// only `secure: true`; values are never read or sent.
+    func answerFocus(_ q: FocusQuery) {
+        let target = config.targetApp
+        let bound = capturer?.bound
+        let after = lastRanCmd
+        axWork.async { [weak self] in
+            let app = AXSearch.app(target: target, bound: bound)
+            let f = AXSearch.focus(of: app)
+            DispatchQueue.main.async {
+                guard let self else { return }
+                let result: FocusResult
+                if let f {
+                    if f.role == "AXSecureTextField" {
+                        result = FocusResult(queryID: q.query_id, secure: true)
+                    } else {
+                        self.lastFocus = f
+                        self.lastFocusAfter = q.cmd_id ?? after
+                        result = FocusResult(queryID: q.query_id, role: f.role,
+                                             title: f.title.isEmpty ? nil : f.title,
+                                             context: f.context.isEmpty ? nil : f.context,
+                                             secure: false)
+                    }
+                } else {
+                    result = FocusResult(queryID: q.query_id, error: "no_focus")
+                }
+                self.send(EventType.focusResult, result)
+            }
+        }
+    }
+
     func answerAX(_ q: AXQuery) {
         // A session with a target app answers about that target only (in
         // Private mode, the process the capture is bound to); the query's own
@@ -715,8 +768,19 @@ public final class ClientSession {
         return NSBitmapImageRep(cgImage: img).representation(using: .jpeg, properties: [.compressionFactor: 0.7])
     }
 
-    func sendFrame(_ f: CapturedFrame) {
+    func sendFrame(_ original: CapturedFrame) {
         guard connection.isOpen, mayTalk else { return }
+        var f = original
+        // OCR grounding for canvas apps: only when Accessibility has almost
+        // no actionable elements, at most once per 0.8 s, on device.
+        if ocrEnabled, f.ocr == nil, let table = lastTable, table.entries.count < 8 || table.entries.filter(\.actionable).count < 8,
+           ScreenOCR.shouldRun(now: clock.now()) {
+            let lines = ScreenOCR.recognize(jpeg: f.jpeg, width: f.width, height: f.height)
+            if !lines.isEmpty { f.ocr = lines }
+        } else if ocrEnabled, f.ocr == nil, lastTable == nil, ScreenOCR.shouldRun(now: clock.now()) {
+            let lines = ScreenOCR.recognize(jpeg: f.jpeg, width: f.width, height: f.height)
+            if !lines.isEmpty { f.ocr = lines }
+        }
         lastCaptureFailure = nil
         lastFrameSeq = max(lastFrameSeq, f.seq)
         // A frame goes out: whatever held frames before (even a capture that
@@ -751,10 +815,12 @@ public final class ClientSession {
     /// of the process instance the capture is bound to). One read at a time;
     /// the newest frame waiting goes next.
     func refreshElements(seq: UInt32, mapping: Mapping) {
-        // Send AX element tables in both app-targeted and whole-screen Drive
-        // mode (when Accessibility is granted) so Jev-style AX-first mode can
-        // skip screenshots on standard apps like Safari, Finder, Mail and Music.
-        guard (config.targetApp != nil || AXPermission.trusted), !stopped else { return }
+        // Send AX element tables in app-targeted sessions and in whole-screen
+        // Drive mode (when Accessibility is granted) so Jev-style AX-first
+        // mode can skip screenshots on standard apps like Safari, Finder, Mail
+        // and Music without weakening Background/Private mode isolation.
+        let screenDrive = config.mode == .drive && config.captureMode == .screen && AXPermission.trusted
+        guard (config.targetApp != nil || screenDrive), !stopped else { return }
         let bound = capturer?.bound
         if config.isPrivate && bound == nil { return }
         if readingElements {
@@ -946,6 +1012,11 @@ public final class ClientSession {
                     halt(nack: nil)
                 }
                 overlay?.model.setLabel(Self.shownLabel(l.label, microphoneOpen: microphoneCapturing), detail: l.detail)
+                if l.label == "Working" || l.label == "Thinking" {
+                    if let d = l.detail, !d.isEmpty { overlay?.model.doing(d) }
+                } else if l.label == "Listening" || l.label == "Paused" || l.label == "Idle" {
+                    overlay?.model.doing(nil)
+                }
                 events.label(l)
             }
         case EventType.commands:
@@ -979,11 +1050,24 @@ public final class ClientSession {
             if let s = try? env.payload(SayEvent.self) { say(s.text) }
         case EventType.taskUpdated:
             if let t = try? env.payload(TaskUpdated.self) {
-                if t.state == "done", overlay?.model.state != .error { overlay?.model.set(state: .done) }
+                if t.state == "done" {
+                    if overlay?.model.state != .error { overlay?.model.set(state: .done) }
+                    let summary = (t.notes ?? []).last(where: { $0 != "done" }) ?? ""
+                    if !summary.isEmpty { overlay?.model.answer(summary) }
+                } else if t.state == "active" {
+                    overlay?.model.doing(nil)
+                }
                 events.task(t)
             }
         case EventType.axQuery:
             if let q = try? env.payload(AXQuery.self) { answerAX(q) }
+        case EventType.focusQuery:
+            if let q = try? env.payload(FocusQuery.self) { answerFocus(q) }
+        case EventType.inputHeard:
+            if let h = try? env.payload(InputHeard.self) {
+                overlay?.model.heard(h.text, final: h.final)
+                events.heard(h)
+            }
         case EventType.liveState:
             if let l = try? env.payload(LiveState.self) {
                 live = l.on ? l : nil
@@ -994,7 +1078,13 @@ public final class ClientSession {
             }
         case EventType.liveTranscript:
             if let t = try? env.payload(LiveTranscript.self) {
-                if t.role == "user" { overlay?.model.transcript(t.text) } else { overlay?.model.say(t.text) }
+                if t.role == "user" {
+                    overlay?.model.transcript(t.text)
+                    overlay?.model.heard(t.text, final: t.final ?? true)
+                } else {
+                    overlay?.model.say(t.text)
+                    overlay?.model.answer(t.text)
+                }
                 events.liveTranscript(t)
             }
         case EventType.liveActivity:
@@ -1017,6 +1107,9 @@ public final class ClientSession {
                 if e.code == "insert" || e.code == "bad_event" { insertPending = false }  // that Insert will not come down
                 // A plain line that fits; the app puts the whole reason in the answer card.
                 overlay?.model.showError(CompanionNotice.error(code: e.code, message: e.message).short)
+                if ["stuck", "error", "max_turns", "timeout", "task", "unverified"].contains(e.code) {
+                    overlay?.model.outcome(e.message)
+                }
                 events.error(e)
             }
         default:
@@ -1077,6 +1170,7 @@ public final class ClientSession {
     /// A `say` line: the bubble, and the voice unless Live is talking itself.
     func say(_ text: String) {
         overlay?.model.say(text)
+        overlay?.model.answer(text)
         if live == nil, !stopped { speaker?.speak(text) }
         events.say(text)
     }
@@ -1235,6 +1329,27 @@ public final class ClientSession {
         }
     }
 
+    /// One-line step caption from a command verb (never typed text).
+    static func doingText(for line: String) -> String? {
+        guard let c = CommandParser.parse(line)?.command else { return nil }
+        switch c {
+        case .open(let name): return "Opening \(name)…"
+        case .click, .double, .pressElement: return "Clicking…"
+        case .type, .typeElement: return "Typing…"
+        case .press(let keys): return "Pressing \(keys.joined(separator: "+"))…"
+        case .scroll: return "Scrolling…"
+        case .drag: return "Dragging…"
+        case .move: return "Moving…"
+        case .inspect: return "Looking closer…"
+        case .focusElement: return "Focusing…"
+        case .done(let t): return t.isEmpty ? nil : t
+        case .say(let t): return t
+        case .wait, .hold, .release, .holdMouse, .releaseMouse, .note, .taskAdd, .taskActivate, .taskDone,
+             .copyRegion, .pointAt, .pointElement, .draw, .clearInk:
+            return nil
+        }
+    }
+
     // MARK: - Commands
 
     /// Run queued commands one at a time; acknowledge each.
@@ -1258,6 +1373,7 @@ public final class ClientSession {
         }
         let ticket = generation
         let mapping = cmd.frame_seq.flatMap { frames[$0] } ?? latest
+        if let line = Self.doingText(for: cmd.line) { overlay?.model.doing(line) }
         let parsed = CommandParser.parse(cmd.line, width: mapping?.shotW, height: mapping?.shotH)
         guard let p = parsed, let command = p.command else {
             var reason = "unparsed"
@@ -1378,6 +1494,12 @@ public final class ClientSession {
         }
         events.commandDone(cmd, out)
         publishState(force: true)  // frontmost app/focus may have changed with the command
+        if out.ok, cmd.line.hasPrefix("open ") {
+            // Force a fresh frame and AX element table right after opening an app
+            // so the next planner turn sees the new app instead of the old one.
+            capturer?.captureNow()
+            if let m = latest { refreshElements(seq: lastFrameSeq, mapping: m) }
+        }
         if !queue.isEmpty {
             DispatchQueue.main.async { [weak self] in self?.pump() }
         }

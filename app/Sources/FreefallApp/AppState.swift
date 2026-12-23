@@ -244,6 +244,37 @@ final class AppState: ObservableObject {
     @Published var axFirst: Bool {
         didSet { defaults.set(axFirst, forKey: "axFirst"); if axFirst != oldValue { applyBrainSettings() } }
     }
+    /// Vision policy: auto (screenshot when it helps), always, off.
+    @Published var visionMode: String {
+        didSet { defaults.set(visionMode, forKey: "visionMode"); if visionMode != oldValue { applyBrainSettings() } }
+    }
+    /// First-token timeout (a silent stream is retried instead of waiting 120 s).
+    @Published var firstTokenTimeout: Double {
+        didSet { defaults.set(firstTokenTimeout, forKey: "firstTokenTimeout"); if firstTokenTimeout != oldValue { applyBrainSettings() } }
+    }
+    /// Captions under the pointer: the user's words, the step and the answer.
+    @Published var captionsOn: Bool {
+        didSet {
+            defaults.set(captionsOn, forKey: "captionsOn")
+            overlay.model.captionsEnabled = captionsOn
+            session?.setDisplay(captions: captionsOn, liveCaptions: liveCaptionsOn, ocr: ocrOn)
+        }
+    }
+    /// Interim captions while holding push-to-talk.
+    @Published var liveCaptionsOn: Bool {
+        didSet {
+            defaults.set(liveCaptionsOn, forKey: "liveCaptionsOn")
+            overlay.model.liveCaptionsEnabled = liveCaptionsOn
+            session?.setDisplay(captions: captionsOn, liveCaptions: liveCaptionsOn, ocr: ocrOn)
+        }
+    }
+    /// On-device OCR text grounding for canvas apps (FL Studio).
+    @Published var ocrOn: Bool {
+        didSet {
+            defaults.set(ocrOn, forKey: "ocrOn")
+            session?.setDisplay(captions: captionsOn, liveCaptions: liveCaptionsOn, ocr: ocrOn)
+        }
+    }
     @Published var reasoningEffort: String {
         didSet { defaults.set(reasoningEffort, forKey: "reasoningEffort"); if reasoningEffort != oldValue { applyBrainSettings() } }
     }
@@ -604,6 +635,11 @@ final class AppState: ObservableObject {
         maxTransientRetries = d.object(forKey: "maxTransientRetries") as? Int ?? 2
         maxNoProgress = d.object(forKey: "maxNoProgress") as? Int ?? 2
         axFirst = d.object(forKey: "axFirst") as? Bool ?? true
+        visionMode = d.string(forKey: "visionMode") ?? "auto"
+        firstTokenTimeout = d.object(forKey: "firstTokenTimeout") as? Double ?? 12
+        captionsOn = d.object(forKey: "captionsOn") as? Bool ?? true
+        liveCaptionsOn = d.object(forKey: "liveCaptionsOn") as? Bool ?? true
+        ocrOn = d.object(forKey: "ocrOn") as? Bool ?? true
         maxOutputTokens = d.object(forKey: "maxOutputTokens") as? Int ?? 0
         providerStreaming = d.object(forKey: "providerStreaming") as? Bool ?? true
         reasoningEffort = d.string(forKey: "reasoningEffort") ?? ""
@@ -623,6 +659,8 @@ final class AppState: ObservableObject {
         }
         if talkMoved { talkMovedNote = SystemShortcuts.movedNote() }
         Theme.Buddy.speed = cursorSpeed  // didSet does not run in init
+        overlay.model.captionsEnabled = captionsOn
+        overlay.model.liveCaptionsEnabled = liveCaptionsOn
         overlay.drawing.setVisibleToModel(drawingsVisible)
         if !drawingOn { overlay.drawing.store.setPaused(true) }
     }
@@ -672,6 +710,8 @@ final class AppState: ObservableObject {
         if maxOutputTokens > 0 { out += ["--max-output-tokens", String(maxOutputTokens)] }
         if !providerStreaming { out.append("--no-stream") }
         if !axFirst { out.append("--no-ax-first") }
+        if visionMode != "auto" { out += ["--vision", visionMode] }
+        if firstTokenTimeout != 12 { out += ["--first-token-timeout", String(Int(firstTokenTimeout))] }
         if !reasoningEffort.isEmpty { out += ["--reasoning-effort", reasoningEffort] }
         for vendor in providerBaseURLs.keys.sorted() {
             let url = (providerBaseURLs[vendor] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
@@ -1076,9 +1116,14 @@ final class AppState: ObservableObject {
         cfg.capture.includeOwnWindows = letModelSeeFreefall
         cfg.capture.hidePasswordManagers = hidePasswordManagers
         overlay.setVisibleToCapture(letModelSeeFreefall)
+        overlay.model.captionsEnabled = captionsOn
+        overlay.model.liveCaptionsEnabled = liveCaptionsOn
         cfg.drawingsVisible = drawingsVisible
         overlay.drawing.setVisibleToModel(drawingsVisible)
         cfg.speakLive = liveVoice
+        cfg.captions = captionsOn
+        cfg.liveCaptions = liveCaptionsOn
+        cfg.ocr = ocrOn
         cfg.speech = speechSettings
         // Read only when the cloud voice is picked; it stays in this process.
         cfg.speechKey = { KeychainStore.read(account: "OPENAI_API_KEY") }

@@ -140,6 +140,8 @@ CWD_CONFIG_UNTRUSTED = frozenset(
         "model_timeout_s",
         "connect_timeout_s",
         "max_transient_retries",
+        "first_token_timeout_s",
+        "vision",
         "max_no_progress",
         "ax_first",
         "max_output_tokens",
@@ -213,9 +215,9 @@ class Config:
     dry_run: bool = True
 
     # capture
-    max_edge: int = 1280
+    max_edge: int = 1024
     fps: float = 4.0
-    jpeg_quality: int = 70
+    jpeg_quality: int = 65
     change_threshold: float = 1.5  # mean abs diff (0..255) on a small gray thumbnail
     heartbeat_s: float = 2.0  # keep a frame at least this often even if unchanged
     ring_size: int = 8
@@ -245,7 +247,12 @@ class Config:
     model_timeout_s: float = 120.0
     connect_timeout_s: float = 15.0
     max_transient_retries: int = 2
+    # A stream that connects but never emits a token is retried once after
+    # this many seconds instead of waiting the whole model timeout.
+    first_token_timeout_s: float = 12.0
     max_no_progress: int = 2
+    # Per-turn vision policy: auto (screenshot when it helps), always, off.
+    vision: str = "auto"
     # Per-provider output cap (0 = the planner's own max_tokens), streaming
     # toggle and optional extra headers (provider name -> header map, or one
     # flat header map). Never log header values; keys belong in the Keychain.
@@ -662,6 +669,11 @@ def load_config(
         raise ConfigError("connect_timeout_s must be between 1 and 300 seconds")
     if not (0 <= cfg.max_transient_retries <= 10):
         raise ConfigError("max_transient_retries must be between 0 and 10")
+    if not (1.0 <= cfg.first_token_timeout_s <= 3600.0):
+        raise ConfigError("first_token_timeout_s must be between 1 and 3600 seconds")
+    if str(cfg.vision or "auto").strip().lower() not in ("auto", "always", "off"):
+        raise ConfigError("vision must be auto, always or off")
+    cfg.vision = str(cfg.vision or "auto").strip().lower()
     if not (1 <= cfg.max_no_progress <= 20):
         raise ConfigError("max_no_progress must be between 1 and 20")
     if cfg.max_output_tokens < 0:

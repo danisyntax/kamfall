@@ -1,5 +1,18 @@
 # Changelog
 
+## Kamfall v0.1.1-pre.1 — 2026-12-23
+
+- Fresh focus query (`focus.query` / `focus.result`) with 300 ms budget before focus-dependent lines; stale focus no longer causes false "focused element is unknown" confirmations. Secure/unreadable focus still asks.
+- First-token timeout (12 s) and empty-reply retry; watchdog "Still working… model is slow" hint at 8 s and clear stop at 20 s.
+- Confirmation wait matches the app pill setting plus 2 s grace, capped at 15 s.
+- Paused label auto-resets after 2.5 s. Task outcomes (done, stuck, error, max_turns, timeout) show an under-pointer outcome line.
+- Vision policy `auto|always|off`; screenshot triggers for new apps, canvas apps, visual words, no-op streaks and periodic re-grounding; drawing prompt sections omitted for non-drawing tasks.
+- On-device Apple Vision OCR for canvas apps (up to 40 regions, 800 ms throttle).
+- Push-to-talk captions: `input.heard` (final + interim local partials), caption stack under the pointer, preload of local speech model on session create.
+- Compound recipe `open <app> and search for <text>` and local Spotlight `find` for allowlisted documents; `open` opens allowlisted files under home only.
+- AX element ordering puts search/text fields first while keeping open menus/popovers on top.
+- macOS-only pre-release workflow (`prerelease-mac.yml`), version 0.1.1, release tooling names fixed.
+
 ## Kamfall v0.1.0 — 2026-12-23
 
 First standalone Kamfall release, forked from Freefall 0.3.0 (MIT).

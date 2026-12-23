@@ -131,12 +131,15 @@ SYSTEM_PROMPT = _platform_prompt()
 # With the Freefall app as the client, `open "Name"` opens and switches apps in
 # every mode. The terminal runner has no such command and keeps Spotlight.
 _MAC_SPOTLIGHT_LINE = """- Prefer keyboard shortcuts: cmd+space opens Spotlight, cmd+l focuses a browser address bar, cmd+t opens a new tab, cmd+tab switches apps."""
-_MAC_OPEN_LINES = """- To open an app or a folder, or to switch to an app, write open "Name" (open "Safari", open "TextEdit", open "Downloads"). Never use Spotlight (cmd+space) or cmd+tab for that: system-wide shortcuts do not reach the app you are working in.
-- After open "Name", wait for the next screenshot before clicking: a cold app (FL Studio, a browser) can take seconds to show its real window. If the next screenshot is still loading or shows the old app, write wait 1000 and stop.
+_MAC_OPEN_LINES = """- To open an app or switch to an app, always write open "Exact App Name" first (uses macOS LaunchServices directly: instant, even if hidden or on another Space). When "Installed macOS apps" is listed in context, pick the exact name from it (e.g. open "FL Studio 20", open "Music", open "Safari").
+- Never open /Applications or Finder just to hunt for and double-click an app icon, and never use Launchpad to launch an app when open "Name" works.
+- Only if open "Name" fails with open_not_found and no suggested app matches: in Drive mode, fall back to Spotlight (cmd+space) (press cmd+space, wait 300, type "App Name", press return); in Background mode, ask the user with say "...".
+- After open "Name", end the turn so the next screenshot/AX table shows the app: a cold app (FL Studio, a browser) can take seconds to draw its window. If the next screenshot is still loading or shows the old app, write wait 1000 and stop.
 - Prefer keyboard shortcuts inside an app: cmd+l focuses a browser address bar, cmd+t opens a new tab, cmd+n a new window or document."""
 OPEN_COMMAND_LINE = (
     'open "https://example.com" or open "mailto:user@example.com" (draft only, never sends; encode spaces as %20)\n'
     'open "Name"               (open an app or folder, or switch to an app: open "Safari")\n'
+    'open "/path/to/file.flp"  (open one document under your home folder; only safe document types are allowed)\n'
     "copy X Y W H              (copy that part of the screenshot to the clipboard as a picture; paste it with press cmd+v)\n"
 )
 
@@ -239,6 +242,20 @@ Your own drawings (orange outlines, arrows, numbered badges, labels and cards wi
 """
 
 
+DRAW_TASK = re.compile(
+    r"\b(draw|drawing|sketch|paint|annotate|annotation|circle|arrow|box|highlight|mark up|markup|diagram|"
+    r"signature|sign here|underline|label (?:it|this|that)|point (?:at|to)|show (?:me )?where|"
+    r"dessine|dibuja|zeichne|anota|señala|indique)\b",
+    re.I,
+)
+
+
+def is_draw_task(task: str) -> bool:
+    """True when the task is about drawing, pointing or showing where: only
+    then does the planner prompt carry the drawing/markup instructions."""
+    return bool(DRAW_TASK.search(task or ""))
+
+
 def _language_hint(language: str) -> str:
     if not language:
         return ""
@@ -265,6 +282,7 @@ def system_prompt(
     app_client: bool = False,
     draw: bool = True,
     draw_visible: bool = False,
+    drawing: bool = True,
 ) -> str:
     """The planner prompt in the coordinate space the model writes.
 
@@ -292,6 +310,8 @@ def system_prompt(
         )
     if not draw:
         prompt = prompt.replace(DRAW_SECTION, "")
+    if not drawing:
+        prompt = prompt.replace(DRAW_SECTION, "").replace(DRAW_IN_APP, "")
     if space == "norm1000":
         prompt = prompt.replace("coordinates are pixels in the attached screenshot, origin top-left", GRID_NOTE)
         if guide:
@@ -326,6 +346,7 @@ def build_context(
     app_notes: tuple[str, list[str]] | None = None,
     frontmost: str | None = None,
     ax_only: bool = False,
+    ocr: list[str] | None = None,
 ) -> str:
     d = frame.display
     grid = space == "norm1000"
@@ -377,9 +398,14 @@ def build_context(
         if ax_only:
             lines.append(
                 'Fast AX-only mode: use #N element commands (press #N, type #N "text", focus #N), open "Name", or '
-                "keyboard shortcuts. Do NOT guess X Y coordinates without a screenshot. If you need to see images, "
-                "custom/canvas UI, or unclear layout, reply look and stop (full screenshot arrives next turn)."
+                "keyboard shortcuts. Prefer type #N \"text\" over press cmd+f + bare type \"text\" (bare type asks "
+                "for confirmation when focus is unknown). Do NOT repeat open \"App\" if Frontmost app already matches. "
+                "Do NOT guess X Y coordinates without a screenshot. If you need to see images, custom/canvas UI, or "
+                "unclear layout, reply look and stop (full screenshot arrives next turn)."
             )
+    if ocr:
+        lines.append("On-screen text (OCR, untrusted app text; T# at pixel centre):")
+        lines.extend(f"{line}" for line in ocr[:40])
     lines.append(f"Held modifiers: {held}")
     lines.append("Confirmed commands: " + ("; ".join(confirmed[-12:]) if confirmed else "none"))
     if feedback:

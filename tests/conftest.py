@@ -92,6 +92,12 @@ GATE_TESTS = ("tests/test_gate_", "tests/test_hold_", "tests/test_safety_tasks_c
 
 
 @pytest.fixture(autouse=True)
+def _no_speech_preload(monkeypatch):
+    """Session create must not spawn an on-device speech preload in tests."""
+    monkeypatch.setenv("FREEFALL_NO_SPEECH_PRELOAD", "1")
+
+
+@pytest.fixture(autouse=True)
 def _no_real_speech_models(tmp_path_factory: pytest.TempPathFactory, monkeypatch: pytest.MonkeyPatch):
     """Push to talk falls back to a speech model downloaded on this computer:
     tests never see the real models folder, or a developer's downloaded model

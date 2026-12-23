@@ -25,19 +25,21 @@ public struct CapturedFrame: Sendable {
     /// When ScreenCaptureKit captured the pixels (session clock, at most `ts`);
     /// nil when unknown, e.g. the gray placeholder frame.
     public var captured: Double?
+    /// On-device OCR text regions (`T1 "Mixer" @890,74`), when AX had few elements.
+    public var ocr: [String]?
 
     public var mapping: Mapping { Mapping(shotW: width, shotH: height, display: display) }
     public var meta: FrameMeta {
         FrameMeta(seq: seq, width: width, height: height, display: display.id, scale: display.scale, changedRect: changedRect,
                   region: cropped ? [display.x, display.y, display.widthPt, display.heightPt] : nil, windows: windows,
-                  captured: captured.map { min($0, ts) })
+                  captured: captured.map { min($0, ts) }, ocr: ocr)
     }
 }
 
 public struct CaptureOptions: Sendable {
     public var maxFPS: Double = 4
-    public var maxEdge: Int = 1280
-    public var jpegQuality: Double = 0.7
+    public var maxEdge: Int = 1024
+    public var jpegQuality: Double = 0.65
     /// Send at least one frame this often even when nothing changed (s).
     public var heartbeat: Double = 1.0
     /// Let the model see Freefall's own windows (overlay, popover).

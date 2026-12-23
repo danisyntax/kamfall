@@ -53,20 +53,53 @@ import Testing
     }
 
     @Test func resolvesAppleMusicAndVersionedAppNames() {
+        let localFolders: Set<String> = ["/Homes/me", "/Homes/me/Downloads", "/Homes/me/Music", "/Applications"]
         let localApps: [String: [String]] = [
             "/Applications": ["FL Studio 20.app", "Visual Studio Code.app", "Google Chrome.app"],
             "/System/Applications": ["Music.app", "System Settings.app"],
         ]
         func find(_ name: String) -> OpenTarget? {
-            OpenTarget.resolve(name, home: home, isFolder: { folders.contains($0) }, list: { localApps[$0] ?? [] })
+            OpenTarget.resolve(name, home: home, isFolder: { localFolders.contains($0) }, list: { localApps[$0] ?? [] })
         }
         #expect(find("Apple Music") == .app(path: "/System/Applications/Music.app"))
+        #expect(find("Music") == .app(path: "/System/Applications/Music.app"))  // app wins over ~/Music
+        #expect(find("music.app") == .app(path: "/System/Applications/Music.app"))
+        #expect(find("music folder") == .folder(path: "/Homes/me/Music"))  // explicit folder still opens ~/Music
         #expect(find("FL Studio") == .app(path: "/Applications/FL Studio 20.app"))
+        #expect(find("flstudio") == .app(path: "/Applications/FL Studio 20.app"))
+        #expect(find("full studio") == .app(path: "/Applications/FL Studio 20.app"))
         #expect(find("vs code") == .app(path: "/Applications/Visual Studio Code.app"))
         #expect(find("chrome") == .app(path: "/Applications/Google Chrome.app"))
         #expect(find("settings") == .app(path: "/System/Applications/System Settings.app"))
+        #expect(find("downloads") == .folder(path: "/Homes/me/Downloads"))
         // Ambiguous prefix stays nil rather than guessing the wrong version.
         let both: [String: [String]] = ["/Applications": ["FL Studio 20.app", "FL Studio 21.app"]]
         #expect(OpenTarget.resolve("FL Studio", home: home, isFolder: { _ in false }, list: { both[$0] ?? [] }) == nil)
+    }
+
+    @Test func resolvesOnlyAllowedDocumentFilesUnderHome() {
+        let real: [String: String] = [
+            "/Homes/me": "/Homes/me",
+            "/Homes/me/Documents/Dead Fresh.flp": "/Homes/me/Documents/Dead Fresh.flp",
+            "/Homes/me/Documents/link.flp": "/Homes/me/Documents/Dead Fresh.flp",
+            "/Homes/me/Documents/outside.flp": "/etc/profile.flp",
+            "/Homes/me/.hidden.flp": "/Homes/me/.hidden.flp",
+            "/Homes/me/Documents/evil.sh": "/Homes/me/Documents/evil.sh",
+            "/Homes/me/Documents/Bundle.app": "/Homes/me/Documents/Bundle.app",
+        ]
+        let files: Set<String> = ["/Homes/me/Documents/Dead Fresh.flp", "/Homes/me/Documents/link.flp",
+                                  "/Homes/me/Documents/outside.flp", "/Homes/me/.hidden.flp", "/Homes/me/Documents/evil.sh"]
+        func resolveFile(_ raw: String) -> OpenTarget? {
+            OpenTarget.resolveFile(raw, home: "/Homes/me", realPath: { real[$0] }, isFile: { files.contains($0) })
+        }
+        #expect(resolveFile("/Homes/me/Documents/Dead Fresh.flp") == .file(path: "/Homes/me/Documents/Dead Fresh.flp"))
+        #expect(resolveFile("~/Documents/link.flp") == .file(path: "/Homes/me/Documents/Dead Fresh.flp"))
+        #expect(resolveFile("/Homes/me/Documents/outside.flp") == nil)  // symlink escapes home
+        #expect(resolveFile("/Homes/me/.hidden.flp") == nil)  // hidden
+        #expect(resolveFile("/Homes/me/Documents/evil.sh") == nil)  // executable not allowlisted
+        #expect(resolveFile("/Homes/me/Documents/Bundle.app") == nil)  // bundle / not a file
+        #expect(resolveFile("/etc/passwd") == nil)  // outside home
+        #expect(resolveFile("Dead Fresh.flp") == nil)  // only explicit paths
+        #expect(resolveFile("~/Documents/../Documents/Dead Fresh.flp") == .file(path: "/Homes/me/Documents/Dead Fresh.flp"))
     }
 }

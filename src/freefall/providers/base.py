@@ -63,7 +63,8 @@ class ProviderError(RuntimeError):
     configured keys and token shapes (`freefall.redact`) as a backstop;
     adapters should still never put a key in it."""
 
-    def __init__(self, *args: object, status: int | None = None, retry_after: float | None = None) -> None:
+    def __init__(self, *args: object, status: int | None = None, retry_after: float | None = None,
+                 transient: bool = False) -> None:
         from ..redact import redact
 
         super().__init__(*(redact(a) if isinstance(a, str) else a for a in args))
@@ -71,6 +72,8 @@ class ProviderError(RuntimeError):
         # seconds, when there was one (blip_delay and next_step read them).
         self.status = status
         self.retry_after = retry_after
+        # A transport timeout/empty reply worth planning the same turn again.
+        self.transient = transient
 
 
 # A model blip: the server was busy or failed, or the connection did. Planning
@@ -126,6 +129,8 @@ def blip_delay(exc: BaseException) -> float | None:
         if _status(e) in BLIP_STATUS:
             wait = getattr(e, "retry_after", None)
             return min(BLIP_MAX_WAIT_S, wait) if wait is not None else BLIP_WAIT_S
+        if getattr(e, "transient", False):
+            return BLIP_WAIT_S
         if _network(e):
             return BLIP_WAIT_S
     return None
@@ -144,6 +149,8 @@ def next_step(exc: BaseException) -> str | None:
             )
         if status == 429:
             return "Wait a minute or pick another model."
+        if getattr(e, "transient", False):
+            return "The model took too long to answer. Try again, or pick another model."
         if status in BLIP_STATUS or (status is not None and 500 <= status <= 599):
             return "Try again in a minute or pick another model."
         if _network(e):

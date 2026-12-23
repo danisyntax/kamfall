@@ -721,12 +721,37 @@ public final class Executor {
             var dir: ObjCBool = false
             return fm.fileExists(atPath: p, isDirectory: &dir) && dir.boolValue && !NSWorkspace.shared.isFilePackage(atPath: p)
         }
-        if let t = OpenTarget.resolve(name, home: fm.homeDirectoryForCurrentUser.path, isFolder: isFolder,
-                                      list: { (try? fm.contentsOfDirectory(atPath: $0)) ?? [] }) {
+        let list: (String) -> [String] = { (try? fm.contentsOfDirectory(atPath: $0)) ?? [] }
+        let home = fm.homeDirectoryForCurrentUser.path
+        if let t = OpenTarget.resolve(name, home: home, isFolder: isFolder, list: list) {
             return t
         }
         if !name.hasPrefix("/"), !name.hasPrefix("~"), let url = Apps.find(name)?.bundleURL { return .app(path: url.path) }
-        return ApplicationNames.installed(name)
+        if let found = ApplicationNames.installed(name) { return found }
+        // One-level subfolders inside /Applications and ~/Applications (e.g. vendor folders).
+        if !name.contains("/"), !name.hasPrefix("~") {
+            var subDirs: [String] = []
+            for root in ["/Applications", home + "/Applications"] {
+                for entry in list(root) where !entry.hasPrefix(".") && !entry.lowercased().hasSuffix(".app") {
+                    let full = root + "/" + entry
+                    if isFolder(full) { subDirs.append(full) }
+                }
+            }
+            if !subDirs.isEmpty, let hit = OpenTarget.findApp(named: name.lowercased().replacingOccurrences(of: #"\.app$"#, with: "", options: .regularExpression), in: subDirs, list: list) {
+                return .app(path: hit)
+            }
+        }
+        // Explicit documents under home with an allowlisted extension.
+        if let file = OpenTarget.resolveFile(name, home: home,
+            realPath: { URL(fileURLWithPath: $0).resolvingSymlinksInPath().path },
+            isFile: { p in
+                var dir: ObjCBool = false
+                return fm.fileExists(atPath: p, isDirectory: &dir) && !dir.boolValue
+                    && !NSWorkspace.shared.isFilePackage(atPath: p)
+            }) {
+            return file
+        }
+        return nil
     }
 
     /// Opens the app (NSWorkspace) or the folder (in Finder). `activate`:
@@ -761,6 +786,8 @@ public final class Executor {
             guard let finder = ws.urlForApplication(withBundleIdentifier: "com.apple.finder") else { return "open_failed" }
             ws.open([URL(fileURLWithPath: path, isDirectory: true)], withApplicationAt: finder, configuration: cfg,
                     completionHandler: completion)
+        case .file(let path):
+            ws.open(URL(fileURLWithPath: path), configuration: cfg, completionHandler: completion)
         }
         if done.wait(timeout: .now() + 5) == .timedOut { return "open_timeout" }
         if failed { return "open_failed" }
@@ -870,6 +897,9 @@ public final class Executor {
         case .folder:
             kind = "folder"
             if targetApp != nil { return fail("off_target_app") }
+        case .file:
+            kind = "file"
+            if targetApp != nil { return fail("off_target_app") }
         }
         if mode == .dryRun {
             return ExecOutcome(ok: true, via: "dry-run", postedAt: clock.now(), observed: ["open": kind])
@@ -899,7 +929,7 @@ public final class Executor {
             case .link(let url, let browser):
                 // A following key must not go to the app used before the link.
                 lastPID = (browser ?? defaultHandler(url)).flatMap { runningPID($0.path) }
-            case .folder: break
+            case .folder, .file: break
             }
         }
         var observed = ["open": kind]

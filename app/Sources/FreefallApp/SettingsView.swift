@@ -121,12 +121,12 @@ struct SettingsView: View {
                     HStack {
                         Text("Speed").accessibilityHidden(true)
                         Spacer()
-                        Text("Careful").font(T.caption).foregroundStyle(P.ink3)
+                        Text("Deliberate").font(T.caption).foregroundStyle(P.ink3)
                         Slider(value: $state.speed, in: 0...1, step: 0.5).frame(width: 150)
                             .accessibilityLabel("Speed")
                         Text("Fast").font(T.caption).foregroundStyle(P.ink3)
                     }
-                    Text("Careful waits for the screen to settle after every step. Fast never bypasses verification, cancellation or the safety gate.")
+                    Text("Deliberate pauses briefly so you can follow along. Fast moves at full speed. Neither bypasses verification, cancellation or the safety gate.")
                         .font(T.callout).foregroundStyle(P.ink2)
                 }
                 LabeledContent("Pointer tolerance") {
@@ -142,6 +142,22 @@ struct SettingsView: View {
                     VStack(alignment: .leading, spacing: 2) {
                         Text("Fast AX-only mode")
                         Text("Skips screenshot uploads when the app provides a readable list of buttons and fields (Safari, Finder, Mail, Notes). Automatically attaches a screenshot for custom apps like FL Studio, retries, or when the model asks to look.")
+                            .font(T.callout).foregroundStyle(P.ink2)
+                    }
+                }
+                LabeledContent("Screenshots") {
+                    Picker("Screenshots", selection: $state.visionMode) {
+                        Text("Auto (when they help)").tag("auto")
+                        Text("Always").tag("always")
+                        Text("Off (AX only)").tag("off")
+                    }
+                    .labelsHidden()
+                    .frame(width: 190)
+                }
+                Toggle(isOn: $state.ocrOn) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Read on-screen text for canvas apps")
+                        Text("On-device OCR when Accessibility lists few controls (FL Studio and similar). The text is attached only with a screenshot; nothing else is sent.")
                             .font(T.callout).foregroundStyle(P.ink2)
                     }
                 }
@@ -453,6 +469,9 @@ struct SettingsView: View {
                 Stepper(value: $state.modelTimeout, in: 10...600, step: 10) {
                     LabeledContent("Model response timeout") { Text("\(Int(state.modelTimeout)) s").font(T.mono) }
                 }
+                Stepper(value: $state.firstTokenTimeout, in: 3...60, step: 1) {
+                    LabeledContent("First-token timeout") { Text("\(Int(state.firstTokenTimeout)) s").font(T.mono) }
+                }
                 Stepper(value: $state.connectTimeout, in: 5...120, step: 5) {
                     LabeledContent("Connection timeout") { Text("\(Int(state.connectTimeout)) s").font(T.mono) }
                 }
@@ -642,6 +661,23 @@ struct SettingsView: View {
                     .font(T.callout).foregroundStyle(P.ink2)
             }
             SpeechRecognitionSection(state: state)
+            Section(header: FormHeader("Captions under the pointer")) {
+                Toggle(isOn: $state.captionsOn) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Show captions under the pointer")
+                        Text("Your words while you speak, the step in progress, and the answer or outcome line.")
+                            .font(T.callout).foregroundStyle(P.ink2)
+                    }
+                }
+                Toggle(isOn: $state.liveCaptionsOn) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Live captions while holding the key")
+                        Text("Partial words appear while you speak (local speech models). Turns off for the session if a pass is slow.")
+                            .font(T.callout).foregroundStyle(P.ink2)
+                    }
+                }
+                .disabled(!state.captionsOn)
+            }
             Section(header: FormHeader("Spoken replies")) {
                 Toggle(isOn: $state.voiceOn) {
                     VStack(alignment: .leading, spacing: 2) {

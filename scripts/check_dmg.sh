@@ -72,10 +72,10 @@ if env -i PATH="$CLEAN_PATH" /bin/sh -c 'command -v python3 || command -v python
 fi
 echo "   none"
 
-echo "== Freefall --self-test (onboarding > Demo model > disclosure > dry run)"
+echo "== Kamfall --self-test (onboarding > Demo model > disclosure > dry run)"
 START=$(date +%s)
 env -i HOME="$HOME" USER="${USER:-}" LOGNAME="${LOGNAME:-}" PATH="$CLEAN_PATH" \
-  "$APP/Contents/MacOS/Freefall" --self-test "$OUT" >"$OUT/self-test.out" 2>"$OUT/self-test.err" || true
+  "$APP/Contents/MacOS/Kamfall" --self-test "$OUT" >"$OUT/self-test.out" 2>"$OUT/self-test.err" || true
 END=$(date +%s)
 [ -f "$OUT/result.json" ] || { cat "$OUT/self-test.err" >&2; fail "the self-test wrote no result"; }
 

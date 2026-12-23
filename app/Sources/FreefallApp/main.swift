@@ -624,7 +624,7 @@ enum AppWindows {
         w.titlebarAppearsTransparent = true
         w.titleVisibility = .hidden
         w.setContentSize(NSSize(width: 720, height: 580))
-        w.minSize = NSSize(width: 640, height: 540)
+        w.minSize = NSSize(width: 680, height: 540)
         w.isRestorable = false
         return w
     }
@@ -671,7 +671,7 @@ enum AppWindows {
             // Quiet chrome like the mock: no visible title, content runs under the bar.
             w.titleVisibility = .hidden
             w.titlebarAppearsTransparent = true
-            w.minSize = name == "settings" ? NSSize(width: 720, height: 520) : NSSize(width: 640, height: 420)
+            w.minSize = name == "settings" ? NSSize(width: 720, height: 520) : NSSize(width: 680, height: 440)
             w.setContentSize(name == "settings" ? NSSize(width: 820, height: 580) : NSSize(width: 760, height: 500))
         }
         return w

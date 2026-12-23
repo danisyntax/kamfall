@@ -65,6 +65,16 @@ struct OverlayRootView: View {
 
     func local(_ p: CGPoint) -> CGPoint { CGPoint(x: p.x - origin.x, y: p.y - origin.y) }
 
+    /// Caption stack + pill flip above the Drop near the bottom edge.
+    public static func flipsAbove(centerY: CGFloat, height: CGFloat) -> Bool { centerY + 210 > height }
+
+    @ViewBuilder var pillBlock: some View {
+        PillContent(model: model, time: model.pose.time)
+            .background(GeometryReader { g in
+                Color.clear.preference(key: PillFrameKey.self, value: g.frame(in: .named("overlay")))
+            })
+    }
+
     var body: some View {
         let pose = model.pose
         let tip = local(pose.tip)
@@ -99,7 +109,7 @@ struct OverlayRootView: View {
                     .rotationEffect(.degrees(pose.tilt), anchor: UnitPoint(x: 16 / 28, y: 16 / 28))
                     .position(x: tip.x - 3 + 14 + pose.shake, y: tip.y - 3 + 14)
                     .allowsHitTesting(false)
-                if let b = model.bubble {
+                if let b = model.bubble, !model.hasCaptions {
                     let flip = center.x + 24 + 240 > size.width
                     let w: CGFloat = 264, h: CGFloat = 140
                     // Tail tip sits 16 pt from the body centre (bubble edge 24 pt).
@@ -109,13 +119,22 @@ struct OverlayRootView: View {
                         .position(x: x, y: center.y)
                         .allowsHitTesting(false)
                 }
-                // Pill: centred on the body centre, its centre 22 pt + half height below it.
-                PillContent(model: model, time: pose.time)
-                    .background(GeometryReader { g in
-                        Color.clear.preference(key: PillFrameKey.self, value: g.frame(in: .named("overlay")))
-                    })
-                    .frame(width: 600, height: 60)
-                    .position(x: center.x, y: center.y + Theme.Buddy.pillGap + 15)
+                // Caption stack (heard/doing/answer) under the Drop, then the
+                // pill. Near the bottom edge the whole block flips above it.
+                let flipAbove = Self.flipsAbove(centerY: center.y, height: size.height)
+                let blockH: CGFloat = 210
+                VStack(spacing: 6) {
+                    if flipAbove {
+                        pillBlock
+                        if model.hasCaptions { CaptionStack(model: model, time: pose.time) }
+                    } else {
+                        if model.hasCaptions { CaptionStack(model: model, time: pose.time) }
+                        pillBlock
+                    }
+                }
+                .frame(width: 360, height: blockH, alignment: flipAbove ? .bottom : .top)
+                .position(x: center.x, y: flipAbove ? center.y - Theme.Buddy.pillGap - blockH / 2
+                                                     : center.y + Theme.Buddy.pillGap + blockH / 2)
             }
         }
         .coordinateSpace(name: "overlay")

@@ -17,7 +17,7 @@ EMPTY_AT_LIMIT = 'data: {"choices":[{"delta":{},"finish_reason":"length"}]}\n\n'
 END = "data: [DONE]\n\n"
 
 
-def plan(monkeypatch, body, *, stop=False):
+def plan(monkeypatch, body, *, stop=False, expect_requests=1):
     brain, _, backend, _ = make("", verify_done=False)
     brain.provider = OpenAICompatibleProvider("test", None, "https://example.invalid")
     requests = []
@@ -34,16 +34,18 @@ def plan(monkeypatch, body, *, stop=False):
             return await brain.run("read the label")
 
     result = asyncio.run(run())
-    assert len(requests) == 1
+    assert len(requests) == (1 if stop else expect_requests)
     assert not backend.posted
     return result
 
 
 @pytest.mark.parametrize("body", [END, USAGE, ROLE + END, BLANK + BLANK + END, EMPTY_AT_LIMIT])
 def test_empty_plan_stops_without_sending_the_screen_again(monkeypatch, body):
-    result = plan(monkeypatch, body)
+    # An empty reply is retried like a model blip (max_transient_retries=2).
+    result = plan(monkeypatch, body, expect_requests=3)
     assert result.status == "error" and result.failed_model == "openai-compatible:test"
-    assert result.error == "the planner returned no text"
+    assert "the planner returned no text" in result.error
+    assert "after 2 retries" in result.error
     assert result.commands == 0
 
 

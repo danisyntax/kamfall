@@ -3,6 +3,7 @@
 import asyncio
 import json
 import math
+import os
 import struct
 import sys
 import time
@@ -15,7 +16,7 @@ from io import BytesIO
 
 from PIL import Image
 
-from .. import draw, instant
+from .. import apps, draw, find, instant
 from ..act.events import sync_held
 from ..app_notes import AppNotes
 from ..audio import local_speech
@@ -257,6 +258,8 @@ def failure_note(result, message: str) -> str:
 
 # How long stop waits for cancelled Live tools to send their "stopped" reply.
 LIVE_TOOL_STOP_WAIT_S = 2.0
+PROGRESS_HINT_S = 8.0  # nothing from the model for this long: hint under the pointer
+PROGRESS_FAIL_S = 20.0  # still silent: stop with a clear reason
 
 # Longest push to talk transcribed (24 kHz PCM16 in the buffer); also DeepSeek's cap.
 MAX_TALK_S = 120
@@ -319,6 +322,10 @@ class Session:
         # (audio/early.py); one per recording, handed to listen() at the end.
         # It only transcribes: nothing is planned or run before the release.
         self.early = None
+        self._partial_task: asyncio.Task | None = None
+        self._partial_disabled = False
+        self._partial_text = ""
+        self._recording = False
         self.warming = None  # the chosen provider getting ready (warm_provider)
         self.display = 0
         self.live = None
@@ -333,6 +340,9 @@ class Session:
         # display.
         self.capture_mode = "screen"
         self.confirmations = getattr(cfg, "confirmations", True)
+        self.confirm_countdown = 10.0
+        self._label_detail: str | None = None
+        self._paused_reset_task: asyncio.Task | None = None
         # True when this session presented the owner token of the app that
         # started the brain (Hub.is_owner, public #958). Only the owner may
         # loosen the brain's own settings; others can only tighten them.
@@ -417,12 +427,16 @@ class Session:
             self.media_seq += 1
             await self.ws.send(HEADER.pack(kind, self.clock.now(), self.media_seq) + payload)
 
-    async def label(self, value):
+    async def label(self, value, detail: str | None = None):
         if value in ("Paused", "Listening"):
             self.held.clear()
-        if value != self.status:
+        if value != self.status or (detail is not None and detail != self._label_detail):
             self.status = value
-            await self.emit("computer.label.updated", label=value)
+            self._label_detail = detail
+            data: dict = {"label": value}
+            if detail:
+                data["detail"] = detail
+            await self.emit("computer.label.updated", **data)
 
     async def request(self, key, kind, timeout, **data):
         future = self.pending[key] = asyncio.get_running_loop().create_future()
@@ -483,6 +497,11 @@ class Session:
         # Clients from before capture modes limited capture to the target app.
         # ("app" without a target app: the client captures nothing.)
         self.capture_mode = capture or ("app" if self.target_app else "screen")
+        cc = data.get("confirm_countdown")
+        if cc is not None:
+            if isinstance(cc, bool) or not isinstance(cc, (int, float)) or not math.isfinite(cc) or not 1 <= cc <= 15:
+                raise ValueError("invalid confirm_countdown")
+            self.confirm_countdown = float(cc)
         asked = data.get("confirmations")
         if asked is True:
             self.confirmations = True  # anyone may ask for confirmations
@@ -494,6 +513,16 @@ class Session:
         self.platform = platform
         if data.get("app_notes") is False:
             self.app_notes = False
+        # Warm a local speech model in the background so the first push to
+        # talk is not a cold start. Tests set FREEFALL_NO_SPEECH_PRELOAD=1.
+        if (
+            os.environ.get("FREEFALL_NO_SPEECH_PRELOAD") != "1"
+            and is_local(self.cfg.stt)
+        ):
+            try:
+                local_speech.preload(self.cfg.stt)
+            except Exception as exc:
+                log(f"speech preload skipped: {type(exc).__name__}")
         await self.emit(
             "session.created",
             session=self.id,
@@ -520,11 +549,16 @@ class Session:
         process starts; nothing about the screen is sent. Any failure is left
         for the first request to report, as before."""
         try:
-            await get_provider(self.cfg.provider, self.cfg).warm()
+            provider = get_provider(self.cfg.provider, self.cfg)
+            warm = getattr(provider, "warm", None)
+            if not callable(warm):
+                log(f"provider warm-up skipped: {type(provider).__name__} has no warm-up")
+                return
+            await warm()
         except asyncio.CancelledError:
             raise
         except Exception as exc:
-            log(f"provider warm-up skipped: {type(exc).__name__}")
+            log(f"provider warm-up skipped: {type(exc).__name__}: {error_text(exc, limit=120)}")
 
     def media(self, msg):
         kind, ts, seq = HEADER.unpack_from(msg)
@@ -549,7 +583,9 @@ class Session:
                 self.audio_overflow = True
                 return
             self.audio.extend(payload)
+            self._recording = True
             self.feed_early(payload)
+            self._start_partial()
             return
         if kind != 1 or (self.ring.newest() and seq <= self.ring.seq):
             raise ValueError("invalid frame kind or sequence")
@@ -610,9 +646,69 @@ class Session:
     def drop_audio(self):
         """Discard the push to talk recording so far, and its early transcription."""
         self.audio.clear()
+        self._recording = False
+        self._cancel_partial()
         if self.early is not None:
             self.early.cancel()
             self.early = None
+
+    def _cancel_partial(self) -> None:
+        task, self._partial_task = self._partial_task, None
+        if task is not None and not task.done() and task is not asyncio.current_task():
+            task.cancel()
+
+    async def emit_heard(self, text: str, final: bool, ms: float | None = None) -> None:
+        """Caption under the pointer: only to clients that advertise
+        heard.text (final) or heard.partial (interim). Never a field value."""
+        cap = "heard.text" if final else "heard.partial"
+        if cap not in self.capabilities:
+            return
+        data: dict = {"text": text, "final": final}
+        if ms is not None:
+            data["ms"] = round(max(0.0, ms), 1)
+        await self.emit("input.heard", **data)
+
+    def _start_partial(self) -> None:
+        """Interim push-to-talk captions: re-transcribe the rolling buffer
+        every 1.2 s with the loaded local speech model; auto-disable if a
+        pass takes longer than 0.9 s."""
+        if (
+            self._partial_disabled
+            or "heard.partial" not in self.capabilities
+            or not is_local(self.cfg.stt)
+            or (self._partial_task is not None and not self._partial_task.done())
+        ):
+            return
+        self._partial_task = asyncio.create_task(self._partial_loop())
+
+    async def _partial_loop(self) -> None:
+        try:
+            stt = make_stt(self.cfg.stt, self.cfg)
+            while self._recording:
+                await asyncio.sleep(1.2)
+                if not self._recording or not self.audio or self._partial_disabled:
+                    continue
+                pcm = bytes(self.audio)
+                if not heard_speech(pcm, 24000):
+                    continue
+                t0 = time.perf_counter()
+                try:
+                    async with asyncio.timeout(0.9):
+                        text = await stt.transcribe(pcm, 24000)
+                except asyncio.CancelledError:
+                    raise
+                except TimeoutError:
+                    self._partial_disabled = True
+                    return
+                except Exception:
+                    continue
+                ms = (time.perf_counter() - t0) * 1000.0
+                text = clean_transcript(text)
+                if text and text != self._partial_text and self._recording:
+                    self._partial_text = text
+                    await self.emit_heard(text, False, ms)
+        except asyncio.CancelledError:
+            raise
 
     def feed_early(self, payload):
         if self.early is None:
@@ -655,6 +751,9 @@ class Session:
     async def listen(self, pcm, early=None, transcript: str | None = None):
         try:
             failure = None
+            self._recording = False
+            self._cancel_partial()
+            t0 = time.perf_counter()
             text = transcript
             if text is None and early is not None:
                 # Started in the pause before release; None when they spoke
@@ -668,9 +767,11 @@ class Session:
             # Speech-to-text writes noise as tags ("[BLANK_AUDIO]", "(coughing)"):
             # those are not a request, so nothing is planned for them.
             text = clean_transcript(text)
+            ms = (time.perf_counter() - t0) * 1000.0
             if not text:
                 await self.emit("error", code="audio", message="No speech heard")
                 return
+            await self.emit_heard(text, True, ms)
             failure = "Speech recognized. Task did not start."
             if is_stop(text):
                 # "stop", "arrête", "توقف" ...: stop like Esc twice, even while
@@ -748,7 +849,7 @@ class Session:
                 for f in self.ring.latest(self.cfg.ring_size):
                     if f.seq == d["seq"]:
                         f.meta.update(
-                            {k: d[k] for k in ("display", "scale", "changed_rect", "region", "windows") if k in d}
+                            {k: d[k] for k in ("display", "scale", "changed_rect", "region", "windows", "ocr") if k in d}
                         )
                         # When the pixels were captured (client clock). Only a
                         # real time at or before the frame's own `ts` counts:
@@ -792,9 +893,12 @@ class Session:
                 # Where a spoken "click" lands: the pointer when the talk keys
                 # were released (instant commands).
                 self.request_pointer = _point(d.get("pointer"))
+                self._recording = False
+                self._cancel_partial()
                 early, self.early = self.early, None
                 self.transcription = asyncio.create_task(self.listen(bytes(self.audio), early))
                 self.audio.clear()
+                self._partial_text = ""
             case "input.text.append":
                 replay = d.get("replay", False)
                 if not isinstance(replay, bool):
@@ -848,6 +952,9 @@ class Session:
                 if d["confirm_id"] != getattr(self, "cmd_id", None):
                     self.resolve(d["confirm_id"], d["approved"] is True)
             case "computer.input.nack":
+                from .dispatch import diag
+
+                diag(f"input nack: scope={d.get('scope')} cmds={d.get('cmd_ids', [])}")
                 await self.stop()
                 if d.get("scope") == "escape":
                     await self.live_stop()  # Esc twice ends the live session too
@@ -875,10 +982,18 @@ class Session:
                 await self.live_stop()
             case "ax.result":
                 self.resolve(d["query_id"], d)
+            case "focus.result":
+                if not isinstance(d.get("query_id"), str):
+                    raise ValueError("invalid focus result")
+                self.resolve(d["query_id"], d)
             case "ax.elements":
-                # Only from a client bound to one target app: its tables hold
-                # that app's elements and nothing else (PROTOCOL.md).
-                if not self.target_app or self.local:
+                # Accepted from a client bound to one target app, or from a
+                # whole-screen Drive session when AX-first mode is enabled
+                # (the full screen is already shared with the planner there).
+                screen_drive = (
+                    self.cfg.ax_first and self.mode == "drive" and self.capture_mode == "screen"
+                )
+                if self.local or (not self.target_app and not screen_drive):
                     raise ValueError("element tables need a client with a target app")
                 self.elements.receive(d)
             case "task.activate" | "task.dismiss" | "task.finish":
@@ -1010,7 +1125,15 @@ class Session:
             gate=WireGate(self, decision),
             printer=lambda _: None,
             pointer=None if guide else self.pointer(),  # the pointer lane clicks: never in Guide
-            elements=self.elements if self.target_app and not self.local else None,
+            elements=(
+                self.elements
+                if not self.local
+                and (
+                    self.target_app
+                    or (cfg.ax_first and self.mode == "drive" and self.capture_mode == "screen")
+                )
+                else None
+            ),
             app_notes=AppNotes.in_data_dir(cfg.data_dir) if self.app_notes and getattr(cfg, "data_dir", "") else None,
             telemetry=self.telemetry,
             frames_held=lambda: self.frames_held,
@@ -1024,6 +1147,8 @@ class Session:
                 app_response_timeout_s=cfg.app_response_timeout_s,
                 open_response_timeout_s=cfg.open_response_timeout_s,
                 model_timeout_s=cfg.model_timeout_s,
+                first_token_timeout_s=cfg.first_token_timeout_s,
+                vision=cfg.vision,
                 max_transient_retries=cfg.max_transient_retries,
                 max_no_progress=cfg.max_no_progress,
                 ax_first=cfg.ax_first,
@@ -1042,6 +1167,15 @@ class Session:
         )
         if planning and not self.local and self.mode == "background" and resolve_platform(self.platform) == "macos":
             b.hints.append(BACKGROUND_HINT)
+        if (
+            planning
+            and not guide
+            and not self.local
+            and not self.target_app
+            and resolve_platform(self.platform) == "macos"
+            and (installed_hint := apps.apps_hint())
+        ):
+            b.hints.append(installed_hint)
         if planning and self.draw_notes:
             b.hints.extend(self.draw_notes)
             self.draw_notes = []
@@ -1118,6 +1252,7 @@ class Session:
                 not self.private_capture or routine.target != self.target_app or (mode or self.mode) == "guide"
             ):
                 raise ValueError("share the routine's target app in an acting mode or dry-run")
+        local_hint = None
         # Instant commands ("scroll down", "next tab", ...) run without a model.
         # A task re-activated from the list or sent to a named provider is
         # always planned by the model.
@@ -1129,6 +1264,17 @@ class Session:
             intent = instant.match(
                 text, last_scroll=self.last_scroll, now=self.clock.now(), platform=self.platform, app=app
             )
+            if intent is not None and intent.kind == "find":
+                matches = await asyncio.to_thread(find.find_files, intent.text)
+                if len(matches) == 1:
+                    intent = instant.Intent("open", text=matches[0])
+                elif matches:
+                    shown = ", ".join(matches[:3])
+                    local_hint = "Local search matches (file paths, pick the right one): " + "; ".join(matches)
+                    await self.emit("computer.label.updated", label="Working", detail=shown[:160])
+                    intent = None
+                else:
+                    intent = None
             if intent is not None:
                 if intent.kind == "type":
                     # "type hunter2": the task title holds the value; it is stored as its length.
@@ -1156,7 +1302,7 @@ class Session:
         self.current = t.id
         if not routine and user and self.private_capture and "routines" in self.capabilities and not b.cfg.guide:
             b.recording = Recording(t.title, self.target_app)
-        self.job = asyncio.create_task(self.plan(b, t, routine))
+        self.job = asyncio.create_task(self.plan(b, t, routine, hint=local_hint))
         return self.describe(t)
 
     def note_frames_held(self, reason):
@@ -1237,8 +1383,11 @@ class Session:
             await self.label("Listening")
             await self.publish_tasks()
 
-    async def plan(self, b, t, routine=None):
+    async def plan(self, b, t, routine=None, hint=None):
+        if hint:
+            b.hints.append(hint)
         candidate = None
+        watchdog = asyncio.create_task(self._watch_progress(b))
         try:
             await self.publish_tasks()
             await self.label("Thinking")
@@ -1311,10 +1460,36 @@ class Session:
             await self.emit("error", code=acting_code(exc), message=str(exc))
         except Exception as exc:
             await self.task_crashed(t, exc)
+        watchdog.cancel()
         self.tasks.done(t.id)
         self.current = None
         await self.publish_tasks(t.id, candidate)
         await self.label("Listening")
+
+    async def _watch_progress(self, b) -> None:
+        """Show a slow-model hint under the pointer when nothing happens for
+        8 s, and stop a silent task at 20 s with a clear reason."""
+        start = time.monotonic()
+        warned = False
+        try:
+            while True:
+                await asyncio.sleep(0.5)
+                if self.current is None or self.stopping:
+                    return
+                last = max(start, getattr(b, "last_activity_t", start))
+                idle = time.monotonic() - last
+                if idle >= PROGRESS_HINT_S and not warned:
+                    warned = True
+                    await self.label("Working", detail="Still working… model is slow")
+                elif idle >= PROGRESS_FAIL_S:
+                    await self.emit(
+                        "error", code="timeout",
+                        message="The model stopped answering. Try again, or pick another model.",
+                    )
+                    b.killswitch.trigger("model stopped answering")
+                    return
+        except asyncio.CancelledError:
+            raise
 
     async def task_crashed(self, t, exc: Exception) -> None:
         """An unexpected exception ended the task: name it instead of a bare "Task failed"."""
@@ -1366,6 +1541,9 @@ class Session:
     async def run_instant(self, t, intent, decider=None):
         """The matched lines go through the same safety gate, mode checks and
         client acknowledgements as a model's lines; no model is called."""
+        if intent.kind == "open_search":
+            await self.run_open_search(t, intent, decider)
+            return
         b = None
         status = "stopped"
         try:
@@ -1436,6 +1614,103 @@ class Session:
         finally:
             if self.telemetry:
                 self._log_instant(intent.kind, status, b.timings if b else ())
+        self.tasks.done(t.id)
+        self.current = None
+        await self.publish_tasks()
+        await self.label("Listening")
+
+    @staticmethod
+    def _search_field(table):
+        """Element id of a search field in a live element table, or None."""
+        if table is None:
+            return None
+        for n, el in table.elements.items():
+            role = str(el.get("role") or "").lower()
+            if "searchfield" in role:
+                return n
+        for n, el in table.elements.items():
+            role = str(el.get("role") or "").lower()
+            if "textfield" in role or "combobox" in role:
+                name = " ".join(str(el.get(k) or "") for k in ("title", "placeholder", "label", "help")).lower()
+                if any(w in name for w in ("search", "find", "filter", "recherche", "buscar", "suche")):
+                    return n
+        return None
+
+    async def run_open_search(self, t, intent, decider=None):
+        """`open <app> and search for <text>`: open through the gate, wait up
+        to 1.5 s for the app's AX search field, focus it, type the text and
+        press Return. Falls back to the planner when no field appears."""
+        b = None
+        status = "stopped"
+        try:
+            async with asyncio.timeout(self.cfg.max_seconds):
+                await self.fresh(allow_held=True)
+                b = self.brain(decider=decider, model=NoModel())
+                if (why := await b._wait_frames()) is not None:
+                    raise instant.InstantError(f"Nothing was done: the app stopped sending the screen ({why}).")
+                frame = self.ring.newest() or await self.ring.wait_first()
+                if frame is None:
+                    raise instant.InstantError("No screen frame yet: Kamfall needs Screen Recording to act.")
+                await self.publish_tasks()
+                before_seq = frame.seq
+                await b.raw(["open " + quote(intent.text)])
+                failed = [m for m in b.timings if m.extra.get("error") or m.extra.get("verdict") == "deny"]
+                if failed:
+                    err = failed[0].extra.get("error") or failed[0].extra.get("verdict_reason") or "blocked"
+                    raise instant.InstantError(f"“{t.title[:80]}” did not run: {err.split(':')[0]}")
+                # Wait for a new frame + table after the open, then a search field.
+                loop = asyncio.get_running_loop()
+                deadline = loop.time() + 1.5
+                field = None
+                while loop.time() < deadline:
+                    newest = self.ring.newest()
+                    table = self.elements.latest
+                    if (
+                        newest is not None
+                        and newest.seq > before_seq
+                        and table is not None
+                        and table.frame_seq >= newest.seq
+                        and table.fits(newest.width, newest.height)
+                    ):
+                        field = self._search_field(table)
+                        if field is not None:
+                            break
+                    await asyncio.sleep(0.05)
+                if field is None:
+                    # No search field here: let the planner do the whole task.
+                    hint = (
+                        f'The fast search recipe could not find a search field in {intent.text}; '
+                        f'open it if needed and search for "{intent.query}" yourself.'
+                    )
+                    planner = self.brain(planning=True)
+                    await self.plan(planner, t, hint=hint)
+                    return
+                await b.raw([f"focus #{field}", "type " + quote(intent.query), "press return"])
+                failed = [m for m in b.timings if m.extra.get("error") or m.extra.get("verdict") == "deny"]
+                if failed:
+                    err = failed[0].extra.get("error") or failed[0].extra.get("verdict_reason") or "blocked"
+                    raise instant.InstantError(f"“{t.title[:80]}” did not run: {err.split(':')[0]}")
+            self.tasks.note("instant: open " + intent.text + "; search " + intent.query, t.id)
+            status = "done"
+        except AgentActing as exc:
+            self.stopped.add(t.id)
+            self.tasks.note(str(exc), t.id)
+            await self.emit("error", code=acting_code(exc), message=str(exc))
+        except instant.InstantError as exc:
+            self.stopped.add(t.id)
+            self.tasks.note(str(exc), t.id)
+            await self.emit("error", code="instant", message=str(exc))
+        except TimeoutError:
+            status = "timeout"
+            self.stopped.add(t.id)
+            self.tasks.note("Task exceeded its time limit", t.id)
+            await self.emit("error", code="timeout", message="Task exceeded its time limit")
+        except asyncio.CancelledError:
+            await self._cancelled_job(t)
+            raise
+        except Exception as exc:
+            status = "error"
+            await self.task_crashed(t, exc)
         self.tasks.done(t.id)
         self.current = None
         await self.publish_tasks()
@@ -1683,6 +1958,8 @@ class Session:
             tools = []
             self.drop_audio()
             self.audio_overflow = False
+            self._recording = False
+            self._cancel_partial()
             if self.live is not None:
                 # Live act/draw/delegate tools, not the one calling stop (the
                 # Live `task stop` tool runs this and must finish it).
@@ -1713,6 +1990,25 @@ class Session:
         if notify:
             await self.label("Paused")
             await self.publish_tasks()
+            if self._paused_reset_task and not self._paused_reset_task.done():
+                self._paused_reset_task.cancel()
+            self._paused_reset_task = asyncio.create_task(self._reset_paused_later())
+
+    async def _reset_paused_later(self) -> None:
+        """Paused after a stop/takeover is a resting state, not a warning:
+        fall back to Listening after 2.5 s when no task is running."""
+        try:
+            await asyncio.sleep(2.5)
+            if (
+                self.status == "Paused"
+                and self.current is None
+                and self.live is None
+                and not (self.job and not self.job.done())
+                and not self.acting
+            ):
+                await self.label("Listening")
+        except asyncio.CancelledError:
+            raise
 
     async def close(self):
         async with AsyncExitStack() as cleanup:

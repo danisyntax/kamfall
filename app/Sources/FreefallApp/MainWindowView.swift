@@ -30,7 +30,7 @@ struct MainWindowView: View {
             footer
         }
         .background(P.surface)
-        .frame(minWidth: 640, idealWidth: 720, minHeight: 540, idealHeight: 580)
+        .frame(minWidth: 680, idealWidth: 720, minHeight: 540, idealHeight: 580)
         .onAppear { command = state.draft; inputFocused = true }
     }
 

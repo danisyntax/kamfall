@@ -290,6 +290,84 @@ struct PillTextButton: ButtonStyle {
     }
 }
 
+
+/// Caption stack under the pointer: heard words, what Kamfall is doing, and
+/// the answer (type-on, inline markdown-lite, max 4 lines, max 320 pt).
+public struct CaptionStack: View {
+    @ObservedObject var model: BuddyModel
+    public let time: Double
+
+    public init(model: BuddyModel, time: Double) {
+        self.model = model
+        self.time = time
+    }
+
+    static func styled(_ text: String) -> Text {
+        var out = Text("")
+        let lines = text.split(separator: "\n", omittingEmptySubsequences: false)
+        for (i, raw) in lines.enumerated() {
+            var line = String(raw)
+            var isHeading = false
+            if line.hasPrefix("## ") { line = String(line.dropFirst(3)); isHeading = true }
+            var attr = (try? AttributedString(markdown: line,
+                options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace))) ?? AttributedString(line)
+            if isHeading {
+                attr = AttributedString(String(attr.characters))
+                attr.font = .system(size: 13, weight: .semibold)
+            }
+            if i > 0 { out = out + Text("\n") }
+            out = out + Text(attr)
+        }
+        return out
+    }
+
+    public var body: some View {
+        VStack(spacing: 4) {
+            if let h = model.heardCaption, !h.expired(at: time) {
+                let shown = String(h.text.prefix(h.visible(at: time)))
+                HStack(alignment: .firstTextBaseline, spacing: 6) {
+                    Image(systemName: "waveform").font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(Theme.Palette.canopy)
+                    Text(shown).font(Theme.Typography.callout).foregroundStyle(Theme.Palette.ink)
+                    if !h.final {
+                        Rectangle().fill(Theme.Palette.canopy).frame(width: 1.5, height: 12)
+                            .opacity(time.truncatingRemainder(dividingBy: 1) < 0.5 ? 1 : 0)
+                    }
+                }
+                .lineLimit(2)
+                .padding(.horizontal, 12).padding(.vertical, 6)
+                .frame(maxWidth: 320, alignment: .leading)
+                .fixedSize(horizontal: false, vertical: true)
+                .floatingSurface(RoundedRectangle(cornerRadius: 12, style: .continuous), material: .regularMaterial)
+                .opacity(h.opacity(at: time))
+            }
+            if let d = model.doingCaption, !d.expired(at: time) {
+                Text(d.text)
+                    .font(Theme.Typography.label)
+                    .foregroundStyle(Theme.Palette.ink2)
+                    .lineLimit(1)
+                    .padding(.horizontal, 10).padding(.vertical, 4)
+                    .floatingSurface(Capsule(), material: .regularMaterial)
+                    .opacity(d.opacity(at: time))
+            }
+            if let a = model.answerCaption, !a.expired(at: time) {
+                Self.styled(String(a.text.prefix(a.visible(at: time))))
+                    .font(Theme.Typography.body)
+                    .foregroundStyle(Theme.Palette.ink)
+                    .lineLimit(4)
+                    .frame(maxWidth: 320, alignment: .leading)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.horizontal, 12).padding(.vertical, 8)
+                    .floatingSurface(RoundedRectangle(cornerRadius: 12, style: .continuous), material: .regularMaterial)
+                    .opacity(a.opacity(at: time))
+            }
+        }
+        .frame(maxWidth: 320)
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
+    }
+}
+
 /// Rounded bubble with a tail toward the buddy.
 public struct BubbleShape: Shape {
     public var tailOnLeft: Bool

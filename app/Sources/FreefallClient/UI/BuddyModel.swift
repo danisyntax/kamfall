@@ -37,7 +37,7 @@ public final class BuddyModel: ObservableObject, @unchecked Sendable {
             return min(text.count, max(0, Int((time - start) / per)))
         }
         public func expired(at time: Double) -> Bool {
-            guard style == .say else { return false }
+            if style == .transcript { return time > start + 8 }
             let typed = min(0.9, 0.022 * Double(text.count))
             let words = Double(text.split(separator: " ").count)
             return time > start + typed + 3 + 0.04 * words + Theme.Duration.slow
@@ -48,6 +48,33 @@ public final class BuddyModel: ObservableObject, @unchecked Sendable {
             let words = Double(text.split(separator: " ").count)
             let fadeStart = start + typed + 3 + 0.04 * words
             return time < fadeStart ? 1 : max(0, 1 - (time - fadeStart) / Theme.Duration.slow)
+        }
+    }
+
+    /// One line of the caption stack under the pointer: the user's words
+    /// (heard), what Kamfall is doing (doing) or its answer (answer).
+    public struct Caption: Equatable {
+        public enum Kind: Equatable { case heard, doing, answer }
+        public var kind: Kind
+        public var text: String
+        public var start: Double
+        public var final: Bool
+        /// Seconds after start (nil = until replaced or cleared).
+        public var seconds: Double?
+        public func visible(at time: Double) -> Int {
+            guard kind == .answer else { return text.count }
+            let per = min(0.018, 0.9 / Double(max(1, text.count)))
+            return min(text.count, max(0, Int((time - start) / per)))
+        }
+        public func opacity(at time: Double) -> Double {
+            guard let seconds else { return 1 }
+            let fade = Theme.Duration.slow
+            let end = start + seconds
+            return time < end ? 1 : max(0, 1 - (time - end) / fade)
+        }
+        public func expired(at time: Double) -> Bool {
+            guard let seconds else { return false }
+            return time > start + seconds + Theme.Duration.slow
         }
     }
 
@@ -94,6 +121,9 @@ public final class BuddyModel: ObservableObject, @unchecked Sendable {
     @Published public var labelText: String = ""
     @Published public private(set) var pose = Pose()
     @Published public var bubble: Bubble?
+    @Published public var heardCaption: Caption?
+    @Published public var doingCaption: Caption?
+    @Published public var answerCaption: Caption?
     @Published public var confirm: Confirm?
     @Published public var micLevel: Double = 0
     @Published public var ink: [Ink] = []
@@ -104,6 +134,10 @@ public final class BuddyModel: ObservableObject, @unchecked Sendable {
     }
 
     public var followPointer = true
+    /// Show heard/doing/answer captions under the pointer.
+    public var captionsEnabled = true
+    /// Show interim (partial) captions while the talk key is held.
+    public var liveCaptionsEnabled = true
     /// Global frame of the visible pill (for click routing), set by the view.
     public var pillRect: CGRect?
     public var onStop: (() -> Void)?
@@ -144,8 +178,17 @@ public final class BuddyModel: ObservableObject, @unchecked Sendable {
             Announcer.shared.announce("Kamfall is \(labelText.isEmpty ? "idle" : labelText)")
         }
         errorStart = s == .error ? Self.now : nil
+        if s == .idle || s == .error || s == .done { doingCaption = nil }
         if s == .done { burstStart = Self.now }
-        stateReset = (s == .error || s == .done) ? Self.now + 4 : nil
+        if s == .error || s == .done {
+            stateReset = Self.now + 4
+        } else if s == .paused {
+            // A stop/takeover says Paused briefly; it must never leave the
+            // amber drop up forever. Waiting for you stays until answered.
+            stateReset = Self.now + 2.5
+        } else {
+            stateReset = nil
+        }
         if s != .waiting, let c = confirm {
             // Never drop a pending confirmation silently: the brain is blocked
             // on the reply. Leaving the waiting state answers no.
@@ -160,6 +203,61 @@ public final class BuddyModel: ObservableObject, @unchecked Sendable {
 
     public func say(_ text: String) { bubble = Bubble(text: text, style: .say, start: Self.now) }
     public func transcript(_ text: String) { bubble = Bubble(text: text, style: .transcript, start: Self.now) }
+
+    public var hasCaptions: Bool { heardCaption != nil || doingCaption != nil || answerCaption != nil }
+
+    /// The user's words under the pointer. Partial captions only when enabled.
+    public func heard(_ text: String, final: Bool) {
+        guard captionsEnabled else { return }
+        if !final && !liveCaptionsEnabled { return }
+        let t = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !t.isEmpty else { return }
+        heardCaption = Caption(kind: .heard, text: t, start: Self.now, final: final,
+                               seconds: final ? 8 : nil)
+    }
+
+    /// One-line step caption from the running command; nil clears it.
+    public func doing(_ text: String?) {
+        guard captionsEnabled else { return }
+        guard let t = text?.trimmingCharacters(in: .whitespacesAndNewlines), !t.isEmpty else {
+            doingCaption = nil
+            return
+        }
+        doingCaption = Caption(kind: .doing, text: t, start: Self.now, final: true, seconds: nil)
+    }
+
+    /// The agent's answer replaces heard/doing captions. Kept 6 s + reading
+    /// time for the words after typing on.
+    public func answer(_ text: String) {
+        guard captionsEnabled else { return }
+        let t = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !t.isEmpty else { return }
+        heardCaption = nil
+        doingCaption = nil
+        let words = Double(t.split(separator: " ").count)
+        let typed = min(0.9, 0.018 * Double(t.count))
+        let seconds = typed + 6 + 0.04 * words + Theme.Duration.slow
+        answerCaption = Caption(kind: .answer, text: t, start: Self.now, final: true, seconds: seconds)
+    }
+
+    /// A task ending without a one-line answer: clear step/heard, keep the
+    /// reason under the pointer for 6 s + reading time.
+    public func outcome(_ text: String) {
+        guard captionsEnabled else { return }
+        let t = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !t.isEmpty else { return }
+        doingCaption = nil
+        let words = Double(t.split(separator: " ").count)
+        let typed = min(0.9, 0.018 * Double(t.count))
+        answerCaption = Caption(kind: .answer, text: t, start: Self.now, final: true,
+                                seconds: typed + 6 + 0.04 * words + Theme.Duration.slow)
+    }
+
+    public func clearCaptions() {
+        heardCaption = nil
+        doingCaption = nil
+        answerCaption = nil
+    }
 
     /// Who answered the confirmation pill; logged with every approval.
     public enum ConfirmSource: String, Sendable {
@@ -389,6 +487,9 @@ public final class BuddyModel: ObservableObject, @unchecked Sendable {
         }
         if let r = stateReset, t > r { stateReset = nil; set(state: .idle, text: "") }
         if let b = bubble, b.expired(at: t) { bubble = nil }
+        if let c = heardCaption, c.expired(at: t) { heardCaption = nil }
+        if let c = doingCaption, c.expired(at: t) { doingCaption = nil }
+        if let c = answerCaption, c.expired(at: t) { answerCaption = nil }
         if let c = confirm, c.remaining(at: t) <= 0 { answerConfirm(false) }  // time-out means no
         if ink.contains(where: { $0.until < t }) { ink.removeAll { $0.until < t } }
         if let h = holdUntil, t >= h { holdUntil = nil; velocity = .zero }
