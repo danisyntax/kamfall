@@ -135,11 +135,16 @@ def next_step(exc: BaseException) -> str | None:
     """What the user can do about a failed model call, in one sentence."""
     for e in _chain(exc):
         status = _status(e)
-        if status in (401, 403):
+        if status == 401:
             return "Re-enter the key in Settings > Models (or check the key variable for the command line)."
+        if status == 403:
+            return (
+                "The key was refused for this model or endpoint (HTTP 403): check the key's access, "
+                "subscription or pick another model in Settings > Models."
+            )
         if status == 429:
             return "Wait a minute or pick another model."
-        if status in BLIP_STATUS:
+        if status in BLIP_STATUS or (status is not None and 500 <= status <= 599):
             return "Try again in a minute or pick another model."
         if _network(e):
             return "Check your connection or proxy, then try again."

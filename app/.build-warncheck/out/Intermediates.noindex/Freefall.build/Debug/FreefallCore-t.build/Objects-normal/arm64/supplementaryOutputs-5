@@ -1,0 +1,30 @@
+{
+  "/Users/dani/Developer/kamfall/app/Sources/FreefallCore/ElementTable.swift" : {
+    "const-values" : "/Users/dani/Developer/kamfall/app/.build-warncheck/out/Intermediates.noindex/Freefall.build/Debug/FreefallCore-t.build/Objects-normal/arm64/ElementTable.swiftconstvalues",
+    "dependencies" : "/Users/dani/Developer/kamfall/app/.build-warncheck/out/Intermediates.noindex/Freefall.build/Debug/FreefallCore-t.build/Objects-normal/arm64/ElementTable.d",
+    "diagnostics" : "/Users/dani/Developer/kamfall/app/.build-warncheck/out/Intermediates.noindex/Freefall.build/Debug/FreefallCore-t.build/Objects-normal/arm64/ElementTable.dia",
+    "object" : "/Users/dani/Developer/kamfall/app/.build-warncheck/out/Intermediates.noindex/Freefall.build/Debug/FreefallCore-t.build/Objects-normal/arm64/ElementTable.o",
+    "swift-dependencies" : "/Users/dani/Developer/kamfall/app/.build-warncheck/out/Intermediates.noindex/Freefall.build/Debug/FreefallCore-t.build/Objects-normal/arm64/ElementTable.swiftdeps"
+  },
+  "/Users/dani/Developer/kamfall/app/Sources/FreefallCore/EventPlan.swift" : {
+    "const-values" : "/Users/dani/Developer/kamfall/app/.build-warncheck/out/Intermediates.noindex/Freefall.build/Debug/FreefallCore-t.build/Objects-normal/arm64/EventPlan.swiftconstvalues",
+    "dependencies" : "/Users/dani/Developer/kamfall/app/.build-warncheck/out/Intermediates.noindex/Freefall.build/Debug/FreefallCore-t.build/Objects-normal/arm64/EventPlan.d",
+    "diagnostics" : "/Users/dani/Developer/kamfall/app/.build-warncheck/out/Intermediates.noindex/Freefall.build/Debug/FreefallCore-t.build/Objects-normal/arm64/EventPlan.dia",
+    "object" : "/Users/dani/Developer/kamfall/app/.build-warncheck/out/Intermediates.noindex/Freefall.build/Debug/FreefallCore-t.build/Objects-normal/arm64/EventPlan.o",
+    "swift-dependencies" : "/Users/dani/Developer/kamfall/app/.build-warncheck/out/Intermediates.noindex/Freefall.build/Debug/FreefallCore-t.build/Objects-normal/arm64/EventPlan.swiftdeps"
+  },
+  "/Users/dani/Developer/kamfall/app/Sources/FreefallCore/InputReadiness.swift" : {
+    "const-values" : "/Users/dani/Developer/kamfall/app/.build-warncheck/out/Intermediates.noindex/Freefall.build/Debug/FreefallCore-t.build/Objects-normal/arm64/InputReadiness.swiftconstvalues",
+    "dependencies" : "/Users/dani/Developer/kamfall/app/.build-warncheck/out/Intermediates.noindex/Freefall.build/Debug/FreefallCore-t.build/Objects-normal/arm64/InputReadiness.d",
+    "diagnostics" : "/Users/dani/Developer/kamfall/app/.build-warncheck/out/Intermediates.noindex/Freefall.build/Debug/FreefallCore-t.build/Objects-normal/arm64/InputReadiness.dia",
+    "object" : "/Users/dani/Developer/kamfall/app/.build-warncheck/out/Intermediates.noindex/Freefall.build/Debug/FreefallCore-t.build/Objects-normal/arm64/InputReadiness.o",
+    "swift-dependencies" : "/Users/dani/Developer/kamfall/app/.build-warncheck/out/Intermediates.noindex/Freefall.build/Debug/FreefallCore-t.build/Objects-normal/arm64/InputReadiness.swiftdeps"
+  },
+  "/Users/dani/Developer/kamfall/app/Sources/FreefallCore/JSONValue.swift" : {
+    "const-values" : "/Users/dani/Developer/kamfall/app/.build-warncheck/out/Intermediates.noindex/Freefall.build/Debug/FreefallCore-t.build/Objects-normal/arm64/JSONValue.swiftconstvalues",
+    "dependencies" : "/Users/dani/Developer/kamfall/app/.build-warncheck/out/Intermediates.noindex/Freefall.build/Debug/FreefallCore-t.build/Objects-normal/arm64/JSONValue.d",
+    "diagnostics" : "/Users/dani/Developer/kamfall/app/.build-warncheck/out/Intermediates.noindex/Freefall.build/Debug/FreefallCore-t.build/Objects-normal/arm64/JSONValue.dia",
+    "object" : "/Users/dani/Developer/kamfall/app/.build-warncheck/out/Intermediates.noindex/Freefall.build/Debug/FreefallCore-t.build/Objects-normal/arm64/JSONValue.o",
+    "swift-dependencies" : "/Users/dani/Developer/kamfall/app/.build-warncheck/out/Intermediates.noindex/Freefall.build/Debug/FreefallCore-t.build/Objects-normal/arm64/JSONValue.swiftdeps"
+  }
+}

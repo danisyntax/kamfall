@@ -1,0 +1,23 @@
+{
+  "/Users/dani/Developer/kamfall/app/Sources/FreefallApp/HistoryView.swift" : {
+    "const-values" : "/Users/dani/Developer/kamfall/app/.build-warncheck/out/Intermediates.noindex/Freefall.build/Debug/FreefallApp-p.build/Objects-normal/arm64/HistoryView.swiftconstvalues",
+    "dependencies" : "/Users/dani/Developer/kamfall/app/.build-warncheck/out/Intermediates.noindex/Freefall.build/Debug/FreefallApp-p.build/Objects-normal/arm64/HistoryView.d",
+    "diagnostics" : "/Users/dani/Developer/kamfall/app/.build-warncheck/out/Intermediates.noindex/Freefall.build/Debug/FreefallApp-p.build/Objects-normal/arm64/HistoryView.dia",
+    "object" : "/Users/dani/Developer/kamfall/app/.build-warncheck/out/Intermediates.noindex/Freefall.build/Debug/FreefallApp-p.build/Objects-normal/arm64/HistoryView.o",
+    "swift-dependencies" : "/Users/dani/Developer/kamfall/app/.build-warncheck/out/Intermediates.noindex/Freefall.build/Debug/FreefallApp-p.build/Objects-normal/arm64/HistoryView.swiftdeps"
+  },
+  "/Users/dani/Developer/kamfall/app/Sources/FreefallApp/OnboardingAgentStep.swift" : {
+    "const-values" : "/Users/dani/Developer/kamfall/app/.build-warncheck/out/Intermediates.noindex/Freefall.build/Debug/FreefallApp-p.build/Objects-normal/arm64/OnboardingAgentStep.swiftconstvalues",
+    "dependencies" : "/Users/dani/Developer/kamfall/app/.build-warncheck/out/Intermediates.noindex/Freefall.build/Debug/FreefallApp-p.build/Objects-normal/arm64/OnboardingAgentStep.d",
+    "diagnostics" : "/Users/dani/Developer/kamfall/app/.build-warncheck/out/Intermediates.noindex/Freefall.build/Debug/FreefallApp-p.build/Objects-normal/arm64/OnboardingAgentStep.dia",
+    "object" : "/Users/dani/Developer/kamfall/app/.build-warncheck/out/Intermediates.noindex/Freefall.build/Debug/FreefallApp-p.build/Objects-normal/arm64/OnboardingAgentStep.o",
+    "swift-dependencies" : "/Users/dani/Developer/kamfall/app/.build-warncheck/out/Intermediates.noindex/Freefall.build/Debug/FreefallApp-p.build/Objects-normal/arm64/OnboardingAgentStep.swiftdeps"
+  },
+  "/Users/dani/Developer/kamfall/app/Sources/FreefallApp/OnboardingArt.swift" : {
+    "const-values" : "/Users/dani/Developer/kamfall/app/.build-warncheck/out/Intermediates.noindex/Freefall.build/Debug/FreefallApp-p.build/Objects-normal/arm64/OnboardingArt.swiftconstvalues",
+    "dependencies" : "/Users/dani/Developer/kamfall/app/.build-warncheck/out/Intermediates.noindex/Freefall.build/Debug/FreefallApp-p.build/Objects-normal/arm64/OnboardingArt.d",
+    "diagnostics" : "/Users/dani/Developer/kamfall/app/.build-warncheck/out/Intermediates.noindex/Freefall.build/Debug/FreefallApp-p.build/Objects-normal/arm64/OnboardingArt.dia",
+    "object" : "/Users/dani/Developer/kamfall/app/.build-warncheck/out/Intermediates.noindex/Freefall.build/Debug/FreefallApp-p.build/Objects-normal/arm64/OnboardingArt.o",
+    "swift-dependencies" : "/Users/dani/Developer/kamfall/app/.build-warncheck/out/Intermediates.noindex/Freefall.build/Debug/FreefallApp-p.build/Objects-normal/arm64/OnboardingArt.swiftdeps"
+  }
+}

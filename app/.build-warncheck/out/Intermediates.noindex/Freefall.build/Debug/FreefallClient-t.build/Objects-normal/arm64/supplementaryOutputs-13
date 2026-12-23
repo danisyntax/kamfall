@@ -1,0 +1,30 @@
+{
+  "/Users/dani/Developer/kamfall/app/Sources/FreefallClient/Displays.swift" : {
+    "const-values" : "/Users/dani/Developer/kamfall/app/.build-warncheck/out/Intermediates.noindex/Freefall.build/Debug/FreefallClient-t.build/Objects-normal/arm64/Displays.swiftconstvalues",
+    "dependencies" : "/Users/dani/Developer/kamfall/app/.build-warncheck/out/Intermediates.noindex/Freefall.build/Debug/FreefallClient-t.build/Objects-normal/arm64/Displays.d",
+    "diagnostics" : "/Users/dani/Developer/kamfall/app/.build-warncheck/out/Intermediates.noindex/Freefall.build/Debug/FreefallClient-t.build/Objects-normal/arm64/Displays.dia",
+    "object" : "/Users/dani/Developer/kamfall/app/.build-warncheck/out/Intermediates.noindex/Freefall.build/Debug/FreefallClient-t.build/Objects-normal/arm64/Displays.o",
+    "swift-dependencies" : "/Users/dani/Developer/kamfall/app/.build-warncheck/out/Intermediates.noindex/Freefall.build/Debug/FreefallClient-t.build/Objects-normal/arm64/Displays.swiftdeps"
+  },
+  "/Users/dani/Developer/kamfall/app/Sources/FreefallClient/Elements.swift" : {
+    "const-values" : "/Users/dani/Developer/kamfall/app/.build-warncheck/out/Intermediates.noindex/Freefall.build/Debug/FreefallClient-t.build/Objects-normal/arm64/Elements.swiftconstvalues",
+    "dependencies" : "/Users/dani/Developer/kamfall/app/.build-warncheck/out/Intermediates.noindex/Freefall.build/Debug/FreefallClient-t.build/Objects-normal/arm64/Elements.d",
+    "diagnostics" : "/Users/dani/Developer/kamfall/app/.build-warncheck/out/Intermediates.noindex/Freefall.build/Debug/FreefallClient-t.build/Objects-normal/arm64/Elements.dia",
+    "object" : "/Users/dani/Developer/kamfall/app/.build-warncheck/out/Intermediates.noindex/Freefall.build/Debug/FreefallClient-t.build/Objects-normal/arm64/Elements.o",
+    "swift-dependencies" : "/Users/dani/Developer/kamfall/app/.build-warncheck/out/Intermediates.noindex/Freefall.build/Debug/FreefallClient-t.build/Objects-normal/arm64/Elements.swiftdeps"
+  },
+  "/Users/dani/Developer/kamfall/app/Sources/FreefallClient/EventPoster.swift" : {
+    "const-values" : "/Users/dani/Developer/kamfall/app/.build-warncheck/out/Intermediates.noindex/Freefall.build/Debug/FreefallClient-t.build/Objects-normal/arm64/EventPoster.swiftconstvalues",
+    "dependencies" : "/Users/dani/Developer/kamfall/app/.build-warncheck/out/Intermediates.noindex/Freefall.build/Debug/FreefallClient-t.build/Objects-normal/arm64/EventPoster.d",
+    "diagnostics" : "/Users/dani/Developer/kamfall/app/.build-warncheck/out/Intermediates.noindex/Freefall.build/Debug/FreefallClient-t.build/Objects-normal/arm64/EventPoster.dia",
+    "object" : "/Users/dani/Developer/kamfall/app/.build-warncheck/out/Intermediates.noindex/Freefall.build/Debug/FreefallClient-t.build/Objects-normal/arm64/EventPoster.o",
+    "swift-dependencies" : "/Users/dani/Developer/kamfall/app/.build-warncheck/out/Intermediates.noindex/Freefall.build/Debug/FreefallClient-t.build/Objects-normal/arm64/EventPoster.swiftdeps"
+  },
+  "/Users/dani/Developer/kamfall/app/Sources/FreefallClient/Executor.swift" : {
+    "const-values" : "/Users/dani/Developer/kamfall/app/.build-warncheck/out/Intermediates.noindex/Freefall.build/Debug/FreefallClient-t.build/Objects-normal/arm64/Executor.swiftconstvalues",
+    "dependencies" : "/Users/dani/Developer/kamfall/app/.build-warncheck/out/Intermediates.noindex/Freefall.build/Debug/FreefallClient-t.build/Objects-normal/arm64/Executor.d",
+    "diagnostics" : "/Users/dani/Developer/kamfall/app/.build-warncheck/out/Intermediates.noindex/Freefall.build/Debug/FreefallClient-t.build/Objects-normal/arm64/Executor.dia",
+    "object" : "/Users/dani/Developer/kamfall/app/.build-warncheck/out/Intermediates.noindex/Freefall.build/Debug/FreefallClient-t.build/Objects-normal/arm64/Executor.o",
+    "swift-dependencies" : "/Users/dani/Developer/kamfall/app/.build-warncheck/out/Intermediates.noindex/Freefall.build/Debug/FreefallClient-t.build/Objects-normal/arm64/Executor.swiftdeps"
+  }
+}

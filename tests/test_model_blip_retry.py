@@ -68,17 +68,40 @@ def test_retry_after_is_honoured_up_to_five_seconds():
     assert parse_retry_after(None) is None
 
 
-def test_two_blips_in_a_row_stop_with_a_next_step():
+def test_three_blips_in_a_row_stop_with_a_next_step():
     result, provider, backend, waits = run(
+        ProviderError("HTTP 429 from api.example.com: rate limited", status=429),
         ProviderError("HTTP 429 from api.example.com: rate limited", status=429),
         ProviderError("HTTP 429 from api.example.com: rate limited", status=429),
         'click 1 1\ndone "never"\n',
     )
-    assert len(provider.calls) == 2, "one retry, never a second"
+    assert len(provider.calls) == 3, "two retries, never a third"
     assert _clicks(backend) == 0
     assert result.status == "error"
     assert result.error.startswith("Wait a minute or pick another model.")
-    assert "after one retry" in result.error and "HTTP 429" in result.error
+    assert "after 2 retries" in result.error and "HTTP 429" in result.error
+    assert waits == [1.0, 2.0]  # bounded exponential backoff
+
+
+def test_one_retry_when_max_transient_retries_is_one():
+    brain, _, backend, _ = _live(
+        "", decider=FakeDecider({"risk": 0, "step_done": 0.99}), max_turns=4, early_done_threshold=None
+    )
+    brain.cfg.max_transient_retries = 1
+    brain.provider = Planner(
+        ProviderError("HTTP 429 from api.example.com: rate limited", status=429),
+        ProviderError("HTTP 429 from api.example.com: rate limited", status=429),
+        'done "never"\n',
+    )
+    waits: list[float] = []
+
+    async def no_wait(s):
+        waits.append(s)
+
+    brain._blip_sleep = no_wait
+    result = asyncio.run(brain.run("open the report"))
+    assert len(brain.provider.calls) == 2 and waits == [1.0]
+    assert result.status == "error" and "after 1 retry" in result.error
 
 
 @pytest.mark.parametrize(
@@ -134,7 +157,8 @@ def test_once_per_turn_a_later_turn_may_retry_too():
 
 
 def test_next_steps_by_cause():
-    assert next_step(ProviderError("x", status=403)).startswith("Re-enter the key")
+    assert next_step(ProviderError("x", status=401)).startswith("Re-enter the key")
+    assert next_step(ProviderError("x", status=403)).startswith("The key was refused")
     assert next_step(ProviderError("x", status=429)) == "Wait a minute or pick another model."
     assert next_step(ProviderError("HTTP 500 from x: boom")) == "Try again in a minute or pick another model."
     assert next_step(httpx.ConnectTimeout("slow", request=REQ)) == "Check your connection or proxy, then try again."

@@ -1,0 +1,4 @@
+module FreefallClient {
+header "FreefallClient-Swift.h"
+export *
+}

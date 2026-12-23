@@ -27,6 +27,10 @@ VENDORS: dict[str, str] = {
     "deepseek": "deepseek",
     "vercel": "vercel",
     "openai-compatible": "openai_compatible",
+    "opencode": "opencode",
+    "opencode-go": "opencode",
+    "opencode-zen": "opencode",
+    "opencode-compatible": "opencode",
     "ollama": "openai_compatible",
     "lmstudio": "openai_compatible",
     "vllm": "openai_compatible",
@@ -75,5 +79,5 @@ def get_provider(spec: str, config: Config | None = None) -> Provider:
         module = importlib.import_module(f"{__name__}.{mod_name}")
     except ModuleNotFoundError as exc:
         raise ConfigError(f"provider {vendor!r} is not available in this build ({exc.name})") from exc
-    extra = {"vendor": vendor} if mod_name == "openai_compatible" else {}
+    extra = {"vendor": vendor} if mod_name in ("openai_compatible", "opencode") else {}
     return instantiate(module, "Provider", model, config, **extra)

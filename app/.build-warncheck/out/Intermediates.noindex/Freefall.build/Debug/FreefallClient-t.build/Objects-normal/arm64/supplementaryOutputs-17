@@ -1,0 +1,23 @@
+{
+  "/Users/dani/Developer/kamfall/app/Sources/FreefallClient/SecureFieldMask.swift" : {
+    "const-values" : "/Users/dani/Developer/kamfall/app/.build-warncheck/out/Intermediates.noindex/Freefall.build/Debug/FreefallClient-t.build/Objects-normal/arm64/SecureFieldMask.swiftconstvalues",
+    "dependencies" : "/Users/dani/Developer/kamfall/app/.build-warncheck/out/Intermediates.noindex/Freefall.build/Debug/FreefallClient-t.build/Objects-normal/arm64/SecureFieldMask.d",
+    "diagnostics" : "/Users/dani/Developer/kamfall/app/.build-warncheck/out/Intermediates.noindex/Freefall.build/Debug/FreefallClient-t.build/Objects-normal/arm64/SecureFieldMask.dia",
+    "object" : "/Users/dani/Developer/kamfall/app/.build-warncheck/out/Intermediates.noindex/Freefall.build/Debug/FreefallClient-t.build/Objects-normal/arm64/SecureFieldMask.o",
+    "swift-dependencies" : "/Users/dani/Developer/kamfall/app/.build-warncheck/out/Intermediates.noindex/Freefall.build/Debug/FreefallClient-t.build/Objects-normal/arm64/SecureFieldMask.swiftdeps"
+  },
+  "/Users/dani/Developer/kamfall/app/Sources/FreefallClient/Speech.swift" : {
+    "const-values" : "/Users/dani/Developer/kamfall/app/.build-warncheck/out/Intermediates.noindex/Freefall.build/Debug/FreefallClient-t.build/Objects-normal/arm64/Speech.swiftconstvalues",
+    "dependencies" : "/Users/dani/Developer/kamfall/app/.build-warncheck/out/Intermediates.noindex/Freefall.build/Debug/FreefallClient-t.build/Objects-normal/arm64/Speech.d",
+    "diagnostics" : "/Users/dani/Developer/kamfall/app/.build-warncheck/out/Intermediates.noindex/Freefall.build/Debug/FreefallClient-t.build/Objects-normal/arm64/Speech.dia",
+    "object" : "/Users/dani/Developer/kamfall/app/.build-warncheck/out/Intermediates.noindex/Freefall.build/Debug/FreefallClient-t.build/Objects-normal/arm64/Speech.o",
+    "swift-dependencies" : "/Users/dani/Developer/kamfall/app/.build-warncheck/out/Intermediates.noindex/Freefall.build/Debug/FreefallClient-t.build/Objects-normal/arm64/Speech.swiftdeps"
+  },
+  "/Users/dani/Developer/kamfall/app/Sources/FreefallClient/UI/BuddyModel.swift" : {
+    "const-values" : "/Users/dani/Developer/kamfall/app/.build-warncheck/out/Intermediates.noindex/Freefall.build/Debug/FreefallClient-t.build/Objects-normal/arm64/BuddyModel.swiftconstvalues",
+    "dependencies" : "/Users/dani/Developer/kamfall/app/.build-warncheck/out/Intermediates.noindex/Freefall.build/Debug/FreefallClient-t.build/Objects-normal/arm64/BuddyModel.d",
+    "diagnostics" : "/Users/dani/Developer/kamfall/app/.build-warncheck/out/Intermediates.noindex/Freefall.build/Debug/FreefallClient-t.build/Objects-normal/arm64/BuddyModel.dia",
+    "object" : "/Users/dani/Developer/kamfall/app/.build-warncheck/out/Intermediates.noindex/Freefall.build/Debug/FreefallClient-t.build/Objects-normal/arm64/BuddyModel.o",
+    "swift-dependencies" : "/Users/dani/Developer/kamfall/app/.build-warncheck/out/Intermediates.noindex/Freefall.build/Debug/FreefallClient-t.build/Objects-normal/arm64/BuddyModel.swiftdeps"
+  }
+}

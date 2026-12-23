@@ -38,6 +38,7 @@ class StreamGuard:
         self.repeats = 0  # chunks dropped as already seen
         self.reordered = 0  # chunks that waited for an earlier one
         self.restarts = 0  # attempts after the first
+        self.snapshots = 0  # plain chunks that repeated the whole reply so far
         self.diverged: str | None = None  # why the stream cannot be trusted
 
     @property
@@ -50,7 +51,16 @@ class StreamGuard:
         if self.diverged is not None:
             return ""
         if not isinstance(chunk, Delta):
-            self._got += chunk
+            # A provider may hand over the growing reply as a cumulative
+            # snapshot instead of an incremental delta. When the chunk starts
+            # with everything already received (and is longer), pass on only
+            # the new suffix. An identical repeat is left alone: plain text
+            # has no offset, and the planner may repeat a line on purpose.
+            if self._got and len(chunk) > len(self._got) and chunk.startswith(self._got):
+                self.snapshots += 1
+                self._got += chunk[len(self._got) :]
+            else:
+                self._got += chunk
             return self._emit()
         if chunk.attempt < self.attempt:
             self.repeats += 1  # a late chunk from an attempt that was replaced

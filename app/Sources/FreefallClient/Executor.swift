@@ -281,6 +281,20 @@ public final class Executor {
         if !confirmed, mode == .background || mode == .drive, Self.goesToFocusedField(cmd), typesIntoSecureField() {
             return Self.secureFieldRefusal
         }
+        // Verified text entry before keyboard input: if AX confirms the
+        // focused field already holds exactly this text, skip the duplicate.
+        if case .type(let text) = cmd, mode == .background || mode == .drive, !text.isEmpty {
+            let pid: pid_t? = mode == .drive
+                ? (targetApp.flatMap { Apps.find($0)?.processIdentifier } ?? frontmostPID())
+                : targetPID(at: nil)
+            if let pid, let f = AXNode.application(pid: pid).focused,
+               TypingGuard.focusIsText(role: f.role), !f.isSecure,
+               let value = f.value, TypingGuard.alreadyPresent(existing: value, intended: text) {
+                var obs = f.summary
+                obs["value"] = value
+                return ExecOutcome(ok: true, via: "ax-unchanged", postedAt: clock.now(), observed: obs)
+            }
+        }
         if case .open(let name) = cmd { return open(name) }
         // The picture travels with the wire command; the session calls copyPicture.
         if case .copyRegion = cmd { return copyPicture(nil) }
@@ -649,6 +663,13 @@ public final class Executor {
         guard !text.isEmpty else { return nil }
         let before = field.isSecure ? "" : (field.readValue() ?? "")
         let t = clock.now()
+        // Verified text entry: when the confirmed target field already holds
+        // exactly the intended text, typing again would only duplicate it.
+        if !field.isSecure, TypingGuard.alreadyPresent(existing: before, intended: text) {
+            var obs = field.summary()
+            obs["value"] = before
+            return ExecOutcome(ok: true, via: "ax-unchanged", postedAt: t, observed: obs, planned: planned)
+        }
         // 1) Replace the selection (inserts at the caret, like typing).
         if field.isSettable(kAXSelectedTextAttribute), field.set(kAXSelectedTextAttribute, text) {
             if field.isSecure {

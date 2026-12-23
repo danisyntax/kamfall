@@ -133,11 +133,15 @@ async def sse_json(
     timing: StreamTiming | None = None,
     base_url: str = "",
     model_spec: str = "",
+    timeout: httpx.Timeout | None = None,
 ) -> AsyncIterator[dict[str, Any]]:
     """POST `payload` and yield each SSE `data:` JSON object as it arrives.
-    `model_spec` ("ollama:qwen2.5vl:7b") is named when the server answers 404."""
+    `model_spec` ("ollama:qwen2.5vl:7b") is named when the server answers 404.
+    `timeout` overrides the pooled client's default for this request (used by
+    providers with per-provider request/connect timeouts)."""
     c = client(base_url or _origin(url))
-    async with c.stream("POST", url, headers=headers, json=payload) as resp:
+    request_kwargs = {"timeout": timeout} if timeout is not None else {}
+    async with c.stream("POST", url, headers=headers, json=payload, **request_kwargs) as resp:
         if timing:
             timing.mark_headers()
         if resp.status_code >= 400:

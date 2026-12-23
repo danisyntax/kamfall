@@ -18,6 +18,7 @@ from dataclasses import dataclass, field, replace
 from typing import Callable, TextIO, Protocol
 
 from ..console import pad, truncate
+from ..action_ledger import EXECUTED, FAILED, SKIPPED, ActionLedger, action_id
 from ..act.events import HeldState, OSEvent
 from ..act.executor import ExecResult, type_refusal
 from ..act.focus import FrontApp, bring_to_front
@@ -224,11 +225,18 @@ def sends_keys(cmd: Command) -> bool:
 
 @dataclass
 class BrainConfig:
-    max_turns: int = 6
+    max_turns: int = 20
     max_seconds: float = 120.0
     max_tokens: int = 600
     frames_per_turn: int = 1
     app_response_timeout_s: float = 1.5
+    # Reliability controls (Settings > Advanced / config.py).
+    model_timeout_s: float = 120.0
+    max_transient_retries: int = 2
+    # Consecutive executed no-progress repeats allowed before the next repeat
+    # batch is refused and the circuit breaker stops the run. 2 = current
+    # behavior (third attempt is skipped).
+    max_no_progress: int = 2
     dry_run: bool = True
     verify_done: bool = True
     done_threshold: float = 0.5  # step_done below this: keep going, or report unverified
@@ -654,6 +662,8 @@ class Brain:
         self.ax_chain = ax_chain
         self.user_idle = user_idle
         self.confirmed: list[str] = []
+        self.ledger = ActionLedger()
+        self.task_id: object = "task"
         self.feedback: list[str] = []
         self.transcript: list[str] = []
         self.hints: list[str] = []
@@ -1577,6 +1587,53 @@ class Brain:
         assessment: asyncio.Task | None = None,
         plan: dict | None = None,
     ) -> None:
+        """At-most-once wrapper: reserve the line's action id before running
+        it, and record its outcome. A duplicated dispatch of the same id is
+        refused without touching the computer."""
+        aid = timing.extra.get("action_id")
+        if aid and not self.ledger.reserve(aid, turn=timing.turn, index=timing.index, verb=cmd.verb):
+            self._not_run(cmd)
+            if cmd.verb in draw.ALL_DRAW_VERBS:
+                self.draw_budget.release(cmd)
+            if assessment is not None:
+                assessment.cancel()
+            await self.gate.finalize(cmd, Verdict("deny", "repeated action"))
+            timing.dispatched_t = self.clock.now()
+            timing.extra["verdict"] = "deny"
+            timing.extra["duplicate_prevented"] = True
+            self.confirmed.append(f"{cmd.as_written} (skipped: duplicate action id)")
+            self.print(f"  SKIPPED {cmd.raw}: duplicate action id")
+            self._log("duplicate_prevented", action_id=aid, turn=timing.turn, line=cmd.verb)
+            self._finish_timing(timing)
+            return
+        try:
+            await self._dispatch_inner(cmd, timing, frame, assessment, plan)
+        finally:
+            if aid:
+                if timing.extra.get("error"):
+                    outcome = FAILED
+                elif timing.extra.get("verdict") == "deny" or timing.extra.get("skipped"):
+                    outcome = SKIPPED
+                else:
+                    outcome = EXECUTED
+                self.ledger.finish(aid, outcome)
+                self._log(
+                    "action_outcome",
+                    task_id=self.task_id,
+                    turn_number=timing.turn,
+                    action_id=aid,
+                    outcome=outcome,
+                    screenshot_seq=timing.extra.get("screenshot_seq"),
+                )
+
+    async def _dispatch_inner(
+        self,
+        cmd: Command,
+        timing: ActionTiming,
+        frame: Frame,
+        assessment: asyncio.Task | None = None,
+        plan: dict | None = None,
+    ) -> None:
         """Gate and run one line. `plan` is the `_plan(cmd)` the caller made
         for `assessment`; a fast line checked again gets the same keywords."""
         if self._stopping():
@@ -1935,6 +1992,17 @@ class Brain:
 
     def _finish_timing(self, timing: ActionTiming) -> None:
         self.timings.append(timing)
+        self._log(
+            "action",
+            task_id=self.task_id,
+            turn_number=timing.turn,
+            action_id=timing.extra.get("action_id"),
+            action_duration_ms=(timing.clocks().get("total") or 0),
+            screenshot_seq=timing.extra.get("screenshot_seq"),
+            status=timing.extra.get("verdict") or ("error" if timing.extra.get("error") else "ok"),
+            duplicate_prevented=bool(timing.extra.get("duplicate_prevented")),
+            retry_reason=timing.extra.get("retry_reason"),
+        )
 
     def _task_cmd(self, cmd: Command) -> None:
         op = cmd.args["op"]
@@ -2161,7 +2229,10 @@ class Brain:
         replan = self.cfg.replan_check if self.cfg.replan_check is not None else not self.cfg.dry_run
         if replan and not self.cfg.guide:
             replan_task = asyncio.create_task(self._replan_watch(request_t))
-        stream = self.provider.stream(messages, images=images, max_tokens=self.cfg.max_tokens)
+        stream = self._timed_stream(
+            self.provider.stream(messages, images=images, max_tokens=self.cfg.max_tokens),
+            self.cfg.model_timeout_s,
+        )
         line_start: float | None = None
         stopped = False
         text_parts: list[str] = []
@@ -2208,6 +2279,8 @@ class Brain:
                     line_start_t=ls if ls is not None else now,
                     line_done_t=now,
                 )
+                t.extra["action_id"] = action_id(self.task_id, turn, n_cmds)
+                t.extra["screenshot_seq"] = frame.seq
                 self.print(f"cmd {turn}.{n_cmds}  {p.raw}")
                 context = f"Task: {self.task}\nRecent: {'; '.join(self.confirmed[-4:])}"
                 plan = self._plan(p)
@@ -2329,6 +2402,31 @@ class Brain:
         # The dispatcher may have stopped after the provider's last chunk.
         return n_cmds, stopped or self.killswitch.stopped
 
+    async def _timed_stream(self, stream, timeout_s: float):
+        """Enforce the configured model response timeout per request while
+        passing deltas through unchanged, and close the stream on timeout."""
+        deadline = asyncio.get_running_loop().time() + max(0.1, timeout_s)
+        it = stream.__aiter__()
+        try:
+            while True:
+                remaining = deadline - asyncio.get_running_loop().time()
+                if remaining <= 0:
+                    raise ProviderError(f"the planner did not answer within {timeout_s:g} s")
+                try:
+                    chunk = await asyncio.wait_for(anext(it), timeout=remaining)
+                except StopAsyncIteration:
+                    return
+                except TimeoutError:
+                    raise ProviderError(f"the planner did not answer within {timeout_s:g} s") from None
+                yield chunk
+        finally:
+            aclose = getattr(it, "aclose", None)
+            if aclose:
+                try:
+                    await aclose()
+                except Exception:
+                    pass
+
     def _asked(self) -> bool:
         """This turn said something and did nothing else: no action, no wait,
         no pointing or inspecting, no done."""
@@ -2345,7 +2443,9 @@ class Brain:
             self._turn_submits = has_line_break(text) or "\t" in text or "\x19" in text
         elif self._turn_typed and cmd.verb == "press" and (RETURN_KEYS | {"tab"}) & set(cmd.args.get("keys", ())):
             self._turn_submits = True
-        return self._repeat_streak >= 1 and self._turn_actions == self._prev_actions[: i + 1]
+        # max_no_progress=2 keeps the historical rule: the next copy is skipped
+        # once the previous turn already made no progress (streak >= 1).
+        return self._repeat_streak >= max(0, self.cfg.max_no_progress - 1) and self._turn_actions == self._prev_actions[: i + 1]
 
     def _repeats_typing(self) -> bool:
         """This turn types exactly what the last turn that acted typed, with
@@ -2564,7 +2664,8 @@ class Brain:
         self._prev_done = done
         if len(self._repeat_blocked) == len(acts):
             result.status = "stuck"
-            result.error = ("skipped a third attempt at the same actions: " + "; ".join(self._repeat_blocked))[:300]
+            which = "a third attempt" if self.cfg.max_no_progress == 2 else f"attempt {self.cfg.max_no_progress + 1}"
+            result.error = (f"skipped {which} at the same actions: " + "; ".join(self._repeat_blocked))[:300]
             if self._turn_typed:
                 result.stuck_reason = (
                     "the same text was typed in 2 turns in a row without finishing the task, so it was not "
@@ -2934,10 +3035,13 @@ class Brain:
             )
         utterance = self.transcript[-1] if self.transcript else task
         await self.ground_target(utterance, self.ring.newest() or first)
+        active_task = self.tasks.active()
+        if active_task is not None:
+            self.task_id = active_task.id
         result = RunResult("max_turns")
         turn = 0
         reread = False  # this turn was already planned again after an unreadable reply (#1060)
-        blip_retried = False  # this turn was already planned again after a model blip
+        blip_attempts = 0  # transient retries used for this turn (max_transient_retries)
         while turn < self.cfg.max_turns:
             if self.killswitch.stopped:
                 result.status = "stopped"
@@ -3025,19 +3129,35 @@ class Brain:
                     turn -= 1  # the same turn again
                     continue
                 wait = blip_delay(exc) if self._model_failed else None
-                if wait is not None and not blip_retried and self._turn_commands == 0 and not self.killswitch.stopped:
+                if (
+                    wait is not None
+                    and blip_attempts < self.cfg.max_transient_retries
+                    and self._turn_commands == 0
+                    and not self.killswitch.stopped
+                ):
                     # A model blip (busy, a 5xx, a timeout, a dropped stream)
                     # before any line of this turn went to the dispatcher:
                     # nothing ran, so planning the turn once more is safe.
-                    # Once per turn; a second failure ends the run below.
-                    blip_retried = True
+                    # Bounded retries with exponential backoff (Retry-After,
+                    # then doubled, capped at 10 s).
+                    blip_attempts += 1
+                    backoff = min(10.0, wait * (2 ** (blip_attempts - 1)))
                     self.print(
-                        f"model call failed ({error_text(exc, limit=200)}); trying this turn once more in {wait:g} s"
+                        f"model call failed ({error_text(exc, limit=200)}); trying this turn once more "
+                        f"in {backoff:g} s ({blip_attempts}/{self.cfg.max_transient_retries})"
                     )
-                    self._log("turn_retry", turn=turn, error=error_text(exc, limit=500), wait_s=wait)
-                    await self._blip_sleep(wait)
+                    self._log(
+                        "turn_retry",
+                        turn=turn,
+                        error=error_text(exc, limit=500),
+                        wait_s=backoff,
+                        retry_reason=type(exc).__name__,
+                        retry_attempt=blip_attempts,
+                    )
+                    await self._blip_sleep(backoff)
                     if self.killswitch.stopped:
                         result.status, result.summary = "stopped", self.killswitch.reason or "stopped"
+                        self._log("cancellation", stage="retry_wait", turn=turn)
                         break
                     # The failed call took the previous turn's feedback and
                     # extra pictures with it: the same turn gets them again.
@@ -3047,7 +3167,11 @@ class Brain:
                     continue
                 result.status, result.error = "error", error_text(exc)
                 if self._model_failed and (step := next_step(exc)):
-                    tried = " after one retry" if blip_retried else ""
+                    tried = (
+                        f" after {blip_attempts} retr{'y' if blip_attempts == 1 else 'ies'}"
+                        if blip_attempts
+                        else ""
+                    )
                     result.error = f"{step} (the model call failed{tried}: {error_text(exc, limit=200)})"
                 if unreadable and reread:
                     result.error = (
@@ -3057,7 +3181,8 @@ class Brain:
                 if self._model_failed:
                     result.failed_model = str(getattr(self.provider, "name", "") or "the model")[:80]
                 break
-            reread = blip_retried = False
+            reread = False
+            blip_attempts = 0
             result.commands += n
             if self.killswitch.stopped:  # also when a line stopped it after the stream ended
                 result.status, result.summary = "stopped", self.killswitch.reason or "stopped"
@@ -3199,13 +3324,25 @@ class Brain:
         result.timings = self.timings
         for t in self.timings:
             self._log("timing", **t.to_dict())
+        if result.status == "stopped":
+            self._log(
+                "cancellation",
+                stage="run_done",
+                task_id=self.task_id,
+                turn_number=turn,
+                terminal_status=result.status,
+            )
         self._log(
             "run_done",
+            task_id=self.task_id,
             status=result.status,
+            terminal_status=result.status,
             summary=result.summary,
             turns=turn,
             commands=result.commands,
             error=result.error,
+            screenshot_seq=getattr(self.ring.newest(), "seq", None) if self.ring.newest() else None,
+            cancellation=result.status == "stopped",
         )
         return result
 

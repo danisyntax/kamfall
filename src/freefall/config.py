@@ -31,6 +31,12 @@ DEFAULT_KEY_ENVS: dict[str, list[str]] = {
     "deepseek": ["DEEPSEEK_API_KEY"],
     "vercel": ["AI_GATEWAY_API_KEY"],
     "openai-compatible": ["OPENAI_COMPATIBLE_API_KEY"],
+    # Native OpenCode inference (OpenCode Go, Zen/Console and compatible
+    # gateways). One personal API key works across these; never logged.
+    "opencode": ["OPENCODE_API_KEY"],
+    "opencode-go": ["OPENCODE_API_KEY"],
+    "opencode-zen": ["OPENCODE_API_KEY"],
+    "opencode-compatible": ["OPENCODE_API_KEY"],
     # Optional Bearer key for authenticated Ollama-compatible gateways (stock
     # local Ollama runs without one; public #1276, #1283). Only Ollama's own
     # variable: a key meant for another OpenAI-compatible server never goes
@@ -54,6 +60,13 @@ DEFAULT_BASE_URLS: dict[str, str] = {
     "lmstudio": "http://localhost:1234/v1",
     "vllm": "http://localhost:8000/v1",
     "openai-compatible": "http://localhost:8000/v1",
+    # Native OpenCode inference endpoints (https://opencode.ai/docs/console/api/inference/).
+    # opencode-zen is the pay-as-you-go Console endpoint; opencode and opencode-zen
+    # share it. Generic compatible OpenCode gateways must set their own base URL.
+    "opencode": "https://opencode.ai/inference",
+    "opencode-zen": "https://opencode.ai/inference",
+    "opencode-go": "https://opencode.ai/inference/go",
+    "opencode-compatible": "",
     # Local Whisper server for speech-to-text (README: Voice that stays on your Mac). Loopback only:
     # audio/stt.py refuses any other host.
     "whisper-local": "http://127.0.0.1:8178/v1",
@@ -123,6 +136,13 @@ CWD_CONFIG_UNTRUSTED = frozenset(
         # Sent as-is to OpenAI-compatible servers: on a paid endpoint a higher
         # effort bills more reasoning tokens, so a cloned repo may not raise it.
         "reasoning_effort",
+        "model_timeout_s",
+        "connect_timeout_s",
+        "max_transient_retries",
+        "max_no_progress",
+        "max_output_tokens",
+        "provider_streaming",
+        "custom_headers",
     }
 )
 
@@ -179,8 +199,9 @@ def check_base_url(vendor: str, url: str) -> None:
 # Turn limits when the user has not set max_turns. Drive tasks often need
 # more than six turns: 4 of 14 real Drive runs stopped at 6 before finishing.
 # The repeat detector and Esc twice still stop a run that goes nowhere.
-DEFAULT_MAX_TURNS = 6
-DRIVE_MAX_TURNS = 10
+# Kamfall v0.1 default: 20 planner turns (configurable in Settings > Advanced).
+DEFAULT_MAX_TURNS = 20
+DRIVE_MAX_TURNS = 20
 
 
 @dataclass
@@ -209,6 +230,19 @@ class Config:
     frames_per_turn: int = 1
     app_response_timeout_s: float = 1.5
     coordinate_space: str = "auto"  # how the planner writes X Y: auto (per provider) | pixels | norm1000
+    # Planner reliability (Settings > Advanced). Model response and connection
+    # timeouts are enforced per provider request; transient retries and the
+    # no-progress circuit breaker are separate limits.
+    model_timeout_s: float = 120.0
+    connect_timeout_s: float = 15.0
+    max_transient_retries: int = 2
+    max_no_progress: int = 2
+    # Per-provider output cap (0 = the planner's own max_tokens), streaming
+    # toggle and optional extra headers (provider name -> header map, or one
+    # flat header map). Never log header values; keys belong in the Keychain.
+    max_output_tokens: int = 0
+    provider_streaming: bool = True
+    custom_headers: dict[str, Any] = field(default_factory=dict)
 
     # safety
     risk_threshold: float = 0.6  # normalized 0..1; at or above needs confirmation
@@ -606,6 +640,27 @@ def load_config(
         )
     if cfg.frames_per_turn < 1:
         raise ConfigError("frames_per_turn must be at least 1 (check FREEFALL_FRAMES_PER_TURN or the config file)")
+    if not (1.0 <= cfg.model_timeout_s <= 3600.0):
+        raise ConfigError("model_timeout_s must be between 1 and 3600 seconds")
+    if not (1.0 <= cfg.connect_timeout_s <= 300.0):
+        raise ConfigError("connect_timeout_s must be between 1 and 300 seconds")
+    if not (0 <= cfg.max_transient_retries <= 10):
+        raise ConfigError("max_transient_retries must be between 0 and 10")
+    if not (1 <= cfg.max_no_progress <= 20):
+        raise ConfigError("max_no_progress must be between 1 and 20")
+    if cfg.max_output_tokens < 0:
+        raise ConfigError("max_output_tokens must be 0 (planner default) or more")
+    if not isinstance(cfg.custom_headers, dict):
+        raise ConfigError("custom_headers must be a table of headers")
+    for h_name, h_value in cfg.custom_headers.items():
+        if not isinstance(h_name, str) or not h_name.strip() or any(c in h_name for c in "\r\n:"):
+            raise ConfigError(f"invalid custom header name {h_name!r}")
+        if isinstance(h_value, dict):
+            for sub, val in h_value.items():
+                if not isinstance(val, str) or any(c in val for c in "\r\n"):
+                    raise ConfigError(f"custom header {h_name}.{sub} must be a single-line string")
+        elif not isinstance(h_value, str) or any(c in h_value for c in "\r\n"):
+            raise ConfigError(f"custom header {h_name} must be a single-line string or a table of strings")
     early = str(cfg.stt_early or "auto").strip().lower()
     if early not in ("auto", "on", "off"):
         raise ConfigError(
