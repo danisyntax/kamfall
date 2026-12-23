@@ -751,7 +751,10 @@ public final class ClientSession {
     /// of the process instance the capture is bound to). One read at a time;
     /// the newest frame waiting goes next.
     func refreshElements(seq: UInt32, mapping: Mapping) {
-        guard config.targetApp != nil, !stopped else { return }
+        // Send AX element tables in both app-targeted and whole-screen Drive
+        // mode (when Accessibility is granted) so Jev-style AX-first mode can
+        // skip screenshots on standard apps like Safari, Finder, Mail and Music.
+        guard (config.targetApp != nil || AXPermission.trusted), !stopped else { return }
         let bound = capturer?.bound
         if config.isPrivate && bound == nil { return }
         if readingElements {
@@ -763,6 +766,17 @@ public final class ClientSession {
         axWork.async { [weak self] in
             let t0 = Date()
             let app = AXSearch.app(target: target, bound: bound)
+            if target == nil && app == nil {
+                DispatchQueue.main.async { [weak self] in
+                    guard let self else { return }
+                    self.readingElements = false
+                    if let next = self.pendingElements {
+                        self.pendingElements = nil
+                        self.refreshElements(seq: next.seq, mapping: next.mapping)
+                    }
+                }
+                return
+            }
             let (entries, truncated) = ElementReader.table(of: app, mapping: mapping)
             let ms = Date().timeIntervalSince(t0) * 1000
             DispatchQueue.main.async {

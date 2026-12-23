@@ -51,4 +51,22 @@ import Testing
         #expect(resolve("Utilities/Terminal") == nil)  // app names have no slash
         #expect(resolve("~someone") == nil)
     }
+
+    @Test func resolvesAppleMusicAndVersionedAppNames() {
+        let localApps: [String: [String]] = [
+            "/Applications": ["FL Studio 20.app", "Visual Studio Code.app", "Google Chrome.app"],
+            "/System/Applications": ["Music.app", "System Settings.app"],
+        ]
+        func find(_ name: String) -> OpenTarget? {
+            OpenTarget.resolve(name, home: home, isFolder: { folders.contains($0) }, list: { localApps[$0] ?? [] })
+        }
+        #expect(find("Apple Music") == .app(path: "/System/Applications/Music.app"))
+        #expect(find("FL Studio") == .app(path: "/Applications/FL Studio 20.app"))
+        #expect(find("vs code") == .app(path: "/Applications/Visual Studio Code.app"))
+        #expect(find("chrome") == .app(path: "/Applications/Google Chrome.app"))
+        #expect(find("settings") == .app(path: "/System/Applications/System Settings.app"))
+        // Ambiguous prefix stays nil rather than guessing the wrong version.
+        let both: [String: [String]] = ["/Applications": ["FL Studio 20.app", "FL Studio 21.app"]]
+        #expect(OpenTarget.resolve("FL Studio", home: home, isFolder: { _ in false }, list: { both[$0] ?? [] }) == nil)
+    }
 }

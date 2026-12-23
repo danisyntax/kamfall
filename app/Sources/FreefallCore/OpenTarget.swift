@@ -42,6 +42,22 @@ public enum OpenTarget: Equatable, Sendable {
         return url
     }
 
+    /// Common spoken macOS app names -> actual `.app` bundle base name.
+    /// Checked before folder names for unambiguous app requests like "Apple Music".
+    public static let appAliases: [String: String] = [
+        "apple music": "Music",
+        "music app": "Music",
+        "apple tv": "TV",
+        "chrome": "Google Chrome",
+        "vs code": "Visual Studio Code",
+        "vscode": "Visual Studio Code",
+        "system preferences": "System Settings",
+        "settings": "System Settings",
+        "files": "Finder",
+        "browser": "Safari",
+        "notepad": "TextEdit",
+    ]
+
     /// Spoken folder names -> path under the home folder ("" = home itself),
     /// or an absolute path.
     public static let folders: [String: String] = [
@@ -68,14 +84,39 @@ public enum OpenTarget: Equatable, Sendable {
             return isFolder(path) ? .folder(path: path) : nil
         }
         let low = n.lowercased()
+        let baseLow = low.hasSuffix(".app") ? String(low.dropLast(4)) : low
+        let dirs = appDirectories(home: home)
+        if let alias = appAliases[baseLow] {
+            let wantAlias = alias.lowercased() + ".app"
+            for dir in dirs {
+                if let hit = list(dir).first(where: { $0.lowercased() == wantAlias }) {
+                    return .app(path: dir + "/" + hit)
+                }
+            }
+        }
         if let sub = folders[low] {
             let path = sub.hasPrefix("/") ? sub : sub.isEmpty ? home : home + "/" + sub
             if isFolder(path) { return .folder(path: path) }
         }
         guard !n.contains("/") else { return nil }
         let want = low.hasSuffix(".app") ? low : low + ".app"
-        for dir in appDirectories(home: home) {
+        for dir in dirs {
             if let hit = list(dir).first(where: { $0.lowercased() == want }) { return .app(path: dir + "/" + hit) }
+        }
+        // Versioned bundle names (e.g. "FL Studio" -> "FL Studio 20.app"):
+        // match only when there is exactly one candidate across app dirs.
+        if !low.hasSuffix(".app") {
+            var prefixMatches: [String] = []
+            let prefix = baseLow + " "
+            for dir in dirs {
+                for entry in list(dir) {
+                    let el = entry.lowercased()
+                    if el.hasSuffix(".app"), el.hasPrefix(prefix) {
+                        prefixMatches.append(dir + "/" + entry)
+                    }
+                }
+            }
+            if prefixMatches.count == 1 { return .app(path: prefixMatches[0]) }
         }
         return nil
     }

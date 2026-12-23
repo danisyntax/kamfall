@@ -524,6 +524,9 @@ class SessionBrain(Brain):
             el["dialog"] = context
         return el
 
+    def _diag(self, line: str) -> None:
+        diag(line)
+
     @staticmethod
     def _failure_reason(cmd, error, timing) -> str:
         """A short, user-readable stop reason. Uses only the verb and the

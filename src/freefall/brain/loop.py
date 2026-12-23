@@ -2151,6 +2151,9 @@ class Brain:
             or (self.frame_ready and frame is not None and not self.frame_ready(frame))
         )
 
+    def _diag(self, line: str) -> None:
+        """Optional safe stderr line for brain.log (overridden by SessionBrain)."""
+
     def _needs_screenshot(self, frame: Frame, table) -> bool:
         """True when this turn must attach the screenshot JPEG.
 
@@ -2257,10 +2260,15 @@ class Brain:
             self.print(
                 f"turn {turn}: AX-only ({len(table) if table else 0} elements, 0 KB) -> {self.provider.name}"
             )
+            self._diag(f"turn {turn}: AX-only ({len(table) if table else 0} elements, 0 KB) -> {self.provider.name}")
         else:
             self.print(
                 f"turn {turn}: frame #{frame.seq} age {1000 * (request_t - obs_t):.0f} ms, "
                 f"{frame.width}x{frame.height}, {len(frame.jpeg) // 1024} KB -> {self.provider.name}"
+            )
+            self._diag(
+                f"turn {turn}: frame #{frame.seq} {frame.width}x{frame.height}, "
+                f"{len(frame.jpeg) // 1024} KB ({len(table) if table else 0} elements) -> {self.provider.name}"
             )
         self._log(
             "turn",
