@@ -97,6 +97,12 @@ def _config_from_args(args) -> Config:
         "stt_language": getattr(args, "stt_language", None),
         "runs_dir": getattr(args, "runs_dir", None),
         "pointer": getattr(args, "pointer", None),
+        "model_timeout_s": getattr(args, "model_timeout", None),
+        "connect_timeout_s": getattr(args, "connect_timeout", None),
+        "max_transient_retries": getattr(args, "max_transient_retries", None),
+        "max_no_progress": getattr(args, "max_no_progress", None),
+        "max_output_tokens": getattr(args, "max_output_tokens", None),
+        "provider_streaming": False if getattr(args, "no_stream", False) else None,
     }
     extra = {"app_provider": args.app_provider} if getattr(args, "app_provider", None) else {}
     cfg = load_config(getattr(args, "config", None), overrides, **extra)
@@ -108,6 +114,16 @@ def _config_from_args(args) -> Config:
         raise SystemExit(str(exc)) from None
     if getattr(args, "exclude_app", None):
         cfg.exclude_bundle_ids = list(cfg.exclude_bundle_ids) + list(args.exclude_app)
+    for pair in getattr(args, "base_url", None) or []:
+        vendor, sep, url = pair.partition("=")
+        if not sep or not vendor.strip() or not url.strip():
+            raise SystemExit(f"--base-url expects VENDOR=URL, got {pair!r}")
+        from .config import check_base_url
+
+        check_base_url(vendor.strip().lower(), url.strip())
+        cfg.base_urls[vendor.strip().lower()] = url.strip().rstrip("/")
+    if getattr(args, "reasoning_effort", None) is not None:
+        cfg.reasoning_effort = str(args.reasoning_effort).strip()
     _apply_key_envs(cfg, getattr(args, "key_env", None))
     return cfg
 
@@ -1009,6 +1025,9 @@ async def _run_async(args, cfg: Config) -> int:
             max_tokens=cfg.max_tokens,
             frames_per_turn=cfg.frames_per_turn,
             app_response_timeout_s=cfg.app_response_timeout_s,
+            model_timeout_s=cfg.model_timeout_s,
+            max_transient_retries=cfg.max_transient_retries,
+            max_no_progress=cfg.max_no_progress,
             coordinate_space=cfg.coordinate_space,
             language=cfg.stt_language,
             dry_run=not live,
@@ -1561,6 +1580,15 @@ def build_parser() -> argparse.ArgumentParser:
         help="the app's model choice: used unless the config file or the environment sets provider",
     )
     serve.add_argument("--stt-language", metavar="CODE", help=STT_LANGUAGE_HELP)
+    serve.add_argument("--max-turns", type=int, help="maximum planner turns per task (default 20)")
+    serve.add_argument("--model-timeout", type=float, help="model response timeout in seconds (default 120)")
+    serve.add_argument("--connect-timeout", type=float, help="provider connection timeout in seconds (default 15)")
+    serve.add_argument("--max-transient-retries", type=int, help="transient model retries (default 2)")
+    serve.add_argument("--max-no-progress", type=int, help="no-progress attempts before the circuit breaker (default 2)")
+    serve.add_argument("--base-url", action="append", metavar="VENDOR=URL", help="override a provider base URL (repeatable)")
+    serve.add_argument("--reasoning-effort", help="reasoning effort for providers that support it (e.g. low, medium, high)")
+    serve.add_argument("--max-output-tokens", type=int, help="per-provider output token cap (0 = planner default)")
+    serve.add_argument("--no-stream", action="store_true", help="disable provider streaming (not recommended)")
     serve.add_argument("--runs-dir", help="write a JSONL timing log per app session here (local only)")
     serve.add_argument("--pointer", help="pointer lane for `point` lines: dexter or dexter:ws://host:port/ws")
     serve.add_argument(
@@ -1579,6 +1607,13 @@ def build_parser() -> argparse.ArgumentParser:
         choices=["parakeet:v3", "canary:180m-flash", "whisper:small", "whisper:turbo"],
     )
     speech.set_defaults(func=cmd_speech_model)
+    tp = sub.add_parser("test-provider", help="send a tiny real request to a provider to test its connection")
+    tp.add_argument("spec", help="provider spec, e.g. opencode-go:deepseek-v4.1-flash")
+    tp.add_argument("--config", help="TOML config path")
+    tp.add_argument("--base-url", action="append", metavar="VENDOR=URL")
+    tp.add_argument("--key-env", action="append", metavar="VENDOR=ENV_NAME")
+    tp.add_argument("--reasoning-effort")
+    tp.set_defaults(func=cmd_test_provider)
     mcp = sub.add_parser("mcp", help="expose local brain tools over stdio or HTTP")
     mcp.add_argument("--http", metavar="127.0.0.1:8766")
     mcp.set_defaults(func=cmd_mcp)
@@ -1880,6 +1915,24 @@ def cmd_serve(args):
         raise
     except KeyboardInterrupt:
         return 0
+
+
+def cmd_test_provider(args):
+    """Real connection test: one tiny request with the configured key/endpoint."""
+    cfg = _config_from_args(args)
+    spec = args.spec.strip()
+    if not spec:
+        print("error: no provider spec given", file=sys.stderr)
+        return 2
+    try:
+        ok, message = asyncio.run(_ping(spec, cfg))
+    except Exception as exc:
+        from .redact import error_text
+
+        print(f"FAIL {error_text(exc, limit=300)}")
+        return 1
+    print(message)
+    return 0 if ok else 1
 
 
 def cmd_speech_model(args):

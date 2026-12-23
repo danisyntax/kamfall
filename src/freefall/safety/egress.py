@@ -34,6 +34,10 @@ OFFLINE_PROVIDERS = frozenset({"fake"})
 # Vendors that talk to a server the user runs: local only when its configured
 # address is loopback (Config.base_url, which the user config sets).
 SELF_HOSTED = frozenset({"openai-compatible", "ollama", "lmstudio", "vllm", "nemotron"})
+# Default local ports. A loopback proxy on another port (for example an
+# Ollama-impersonating proxy on 127.0.0.1:8787 talking to a remote service)
+# is treated as remote: a hostname alone never weakens the local safety rule.
+DEFAULT_PORTS = {"ollama": 11434, "lmstudio": 1234, "vllm": 8000, "nemotron": 8000}
 
 
 def _loopback_server(cfg: Config, vendor: str) -> bool:
@@ -43,7 +47,13 @@ def _loopback_server(cfg: Config, vendor: str) -> bool:
         return False
     if not url and vendor == "nemotron":
         url = "http://127.0.0.1:8000/v1"  # decide/nemotron.py's default
-    return _is_loopback(urlsplit(url).hostname)
+    parts = urlsplit(url)
+    if not _is_loopback(parts.hostname):
+        return False
+    expected = DEFAULT_PORTS.get(vendor)
+    if expected is not None and parts.port is not None and parts.port != expected:
+        return False
+    return True
 
 
 def is_local(kind: str, spec: str, cfg: Config) -> bool:

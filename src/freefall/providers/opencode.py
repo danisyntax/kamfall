@@ -70,7 +70,7 @@ def models_endpoint(base_url: str) -> str:
     if b.endswith("/chat/completions"):
         b = b[: -len("/chat/completions")]
     if b.endswith("/openai/v1"):
-        b = b[: -len("/openai")]
+        b = b[: -len("/openai/v1")] + "/v1"
     if b.endswith("/v1"):
         return f"{b}/models"
     return f"{b}/v1/models"

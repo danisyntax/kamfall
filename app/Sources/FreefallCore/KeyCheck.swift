@@ -57,6 +57,14 @@ public enum KeyCheck {
                          headers: { ["x-goog-api-key": $0] })
         case "OpenRouter": return Route(vendor: "openrouter", base: "https://openrouter.ai/api/v1", path: "/key", headers: bearer)
         case "DeepSeek": return Route(vendor: "deepseek", base: "https://api.deepseek.com", path: "/models", headers: bearer)
+        case "OpenCode Go":
+            return Route(vendor: "opencode-go", base: "https://opencode.ai/inference/go", path: "/v1/models", headers: bearer)
+        case "OpenCode Zen", "OpenCode":
+            return Route(vendor: "opencode-zen", base: "https://opencode.ai/inference", path: "/v1/models", headers: bearer)
+        case "OpenCode Server":
+            return Route(vendor: "opencode-compatible", base: "http://127.0.0.1:4096/v1", path: "/models", headers: bearer)
+        case "Custom OpenAI-compatible":
+            return Route(vendor: "openai-compatible", base: "http://localhost:8000/v1", path: "/models", headers: bearer)
         default: return nil
         }
     }
@@ -94,7 +102,13 @@ public enum KeyCheck {
     public static func plan(provider: String, key: String, baseURL: String? = nil,
                             allowCleartext: Bool = false) -> Plan {
         let k = key.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !k.isEmpty, let r = route(provider) else { return .none }
+        guard let r = route(provider) else { return .none }
+        // Local/custom servers may run without a key; an empty key still lets
+        // the model-list check run (no Authorization header) for them.
+        if k.isEmpty {
+            let p = BrainLaunch.provider(named: provider)
+            guard p.keyOptional else { return .none }
+        }
         let custom = baseURL?.trimmingCharacters(in: .whitespacesAndNewlines)
             .trimmingCharacters(in: CharacterSet(charactersIn: "/")) ?? ""
         let isCustom = !custom.isEmpty && custom != r.base
@@ -102,7 +116,9 @@ public enum KeyCheck {
         guard let url = URL(string: (isCustom ? custom : r.base) + r.path) else { return .saveUnchecked }
         var req = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 10)
         req.httpMethod = "GET"
-        for (h, v) in r.headers(k) { req.setValue(v, forHTTPHeaderField: h) }
+        if !k.isEmpty {
+            for (h, v) in r.headers(k) { req.setValue(v, forHTTPHeaderField: h) }
+        }
         return .send(req, custom: isCustom)
     }
 

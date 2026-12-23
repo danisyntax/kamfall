@@ -29,7 +29,7 @@ public enum ModelChoice {
     public static func needsRealModel(provider name: String, keySaved: (String) -> Bool) -> Bool {
         let p = BrainLaunch.provider(named: name)
         if p.scripted { return true }
-        if let account = p.keyAccount { return !keySaved(account) }
+        if let account = p.keyAccount, !p.keyOptional { return !keySaved(account) }
         return false
     }
 

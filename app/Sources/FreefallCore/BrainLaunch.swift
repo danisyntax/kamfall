@@ -12,6 +12,21 @@ public enum BrainLaunch {
         public let keyAccount: String?  // Keychain account = env var name
         public let defaultModel: String
         public let keyHint: String  // where to get a key, plain words
+        /// A local/custom server that may run without an API key.
+        public let keyOptional: Bool
+        /// Where this provider may send screenshots: user-facing company name,
+        /// nil when local/unknown.
+        public let company: String?
+        public init(name: String, vendor: String, keyAccount: String?, defaultModel: String, keyHint: String,
+                    keyOptional: Bool = false, company: String? = nil) {
+            self.name = name
+            self.vendor = vendor
+            self.keyAccount = keyAccount
+            self.defaultModel = defaultModel
+            self.keyHint = keyHint
+            self.keyOptional = keyOptional
+            self.company = company
+        }
         /// Replays a fixed script without looking at the screen: dry run only.
         public var scripted: Bool { vendor == "fake" }
     }
@@ -51,6 +66,20 @@ public enum BrainLaunch {
                  defaultModel: "gemini-3.1-flash-lite", keyHint: "aistudio.google.com/apikey"),
         Provider(name: "DeepSeek", vendor: "deepseek", keyAccount: "DEEPSEEK_API_KEY",
                  defaultModel: "deepseek-flash", keyHint: "platform.deepseek.com/api_keys"),
+        Provider(name: "OpenCode Go", vendor: "opencode-go", keyAccount: "OPENCODE_API_KEY",
+                 defaultModel: "deepseek-v4.1-flash",
+                 keyHint: "OpenCode Go subscription key: opencode.ai/console/go", company: "OpenCode"),
+        Provider(name: "OpenCode Zen", vendor: "opencode-zen", keyAccount: "OPENCODE_API_KEY",
+                 defaultModel: "deepseek-v4.1-flash",
+                 keyHint: "OpenCode Console pay-as-you-go key: opencode.ai/console", company: "OpenCode"),
+        Provider(name: "OpenCode Server", vendor: "opencode-compatible", keyAccount: "OPENCODE_API_KEY",
+                 defaultModel: "deepseek-v4.1-flash",
+                 keyHint: "Generic OpenCode-compatible gateway (set Base URL; key optional on a local server)",
+                 keyOptional: true, company: "OpenCode"),
+        Provider(name: "Custom OpenAI-compatible", vendor: "openai-compatible", keyAccount: "OPENAI_COMPATIBLE_API_KEY",
+                 defaultModel: "gpt-4o-mini",
+                 keyHint: "Any OpenAI-compatible endpoint (set Base URL; key optional locally)",
+                 keyOptional: true, company: "custom endpoint"),
         Provider(name: "Local", vendor: "ollama", keyAccount: nil,
                  defaultModel: "qwen3-vl:4b-instruct", keyHint: "Runs on this Mac with Ollama, no key needed"),
         Provider(name: ChatGPTPlan.providerName, vendor: "chatgpt", keyAccount: nil,
@@ -59,8 +88,13 @@ public enum BrainLaunch {
                  defaultModel: "demo", keyHint: "A scripted model for a first look: no key, no network"),
     ]
 
-    /// Every Keychain account the app can store (Settings > Models > API keys).
-    public static var keyAccounts: [String] { providers.compactMap(\.keyAccount) }
+    /// Every Keychain account the app can store (Settings > Models > API keys),
+    /// once each in provider order.
+    public static var keyAccounts: [String] {
+        var out: [String] = []
+        for a in providers.compactMap(\.keyAccount) where !out.contains(a) { out.append(a) }
+        return out
+    }
 
     /// The accounts handed to the brain the app starts: the selected
     /// provider's key, the Live model's key, and the OpenAI key, which the

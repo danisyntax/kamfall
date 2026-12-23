@@ -109,9 +109,9 @@ def _session(mode, **cfg):
 @pytest.mark.parametrize(
     "mode, cfg, turns",
     [
-        ("drive", {}, 10),
-        ("background", {}, 6),
-        ("dry-run", {}, 6),
+        ("drive", {}, 20),
+        ("background", {}, 20),
+        ("dry-run", {}, 20),
         ("drive", {"max_turns": 5}, 5),
         ("background", {"max_turns": 12}, 12),
     ],

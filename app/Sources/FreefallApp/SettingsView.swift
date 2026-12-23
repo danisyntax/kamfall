@@ -5,7 +5,7 @@ import SwiftUI
 /// Settings: 700 x 520, sidebar + grouped forms.
 struct SettingsView: View {
     enum Pane: String, CaseIterable, Identifiable {
-        case general = "General", voice = "Voice", models = "Models", safety = "Safety", shortcuts = "Shortcuts", privacy = "Privacy", about = "About"
+        case general = "General", voice = "Voice", models = "Models", safety = "Safety", shortcuts = "Shortcuts", privacy = "Privacy", advanced = "Advanced", about = "About"
         var id: String { rawValue }
         var icon: (String, Color) {
             switch self {
@@ -15,6 +15,7 @@ struct SettingsView: View {
             case .safety: return ("shield.fill", P.hold)
             case .shortcuts: return ("command", .gray)
             case .privacy: return ("lock.fill", P.landed)
+            case .advanced: return ("wrench.adjustable.fill", P.sky)
             case .about: return ("info", .gray)
             }
         }
@@ -52,6 +53,7 @@ struct SettingsView: View {
                 case .privacy: privacy
                 case .shortcuts: shortcuts
                 case .voice: voice
+                case .advanced: advanced
                 case .about: about
                 }
             }
@@ -205,12 +207,145 @@ struct SettingsView: View {
     }
 
     @ViewState var keyDraft = KeychainDraft()
+    @StateObject var modelsModel = ModelsModel()
+    @ViewState var revealKey = false
+    @ViewState var baseURLDraft = ""
+    @ViewState var connectionNote: String?
     @ViewState var keyAccount = "OPENAI_API_KEY"
+
+    var currentProvider: BrainLaunch.Provider { BrainLaunch.provider(named: state.provider) }
+    var currentAccount: String? { currentProvider.keyAccount }
+    var currentModelInfo: ProviderModel? {
+        modelsModel.models.first { $0.id == state.model } ?? ProviderModels.hints(model: state.model)
+    }
+    var supportsBaseURL: Bool {
+        ["opencode-go", "opencode-zen", "opencode-compatible", "openai-compatible"].contains(currentProvider.vendor)
+    }
+    var supportsReasoning: Bool { currentProvider.vendor.hasPrefix("opencode") || currentProvider.vendor == "openai-compatible" || currentProvider.vendor == "openai" }
 
     var models: some View {
         Form {
+            Section(header: FormHeader("Model")) {
+                LabeledContent("Provider") {
+                    Picker("Provider", selection: Binding(get: { state.provider }, set: { name in
+                        state.provider = name
+                        state.model = BrainLaunch.provider(named: name).defaultModel
+                        modelsModel.clear()
+                        keyDraft = KeychainDraft()
+                        connectionNote = nil
+                        loadBaseURL()
+                        state.brainSettingsChanged()
+                    })) {
+                        ForEach(BrainLaunch.providers, id: \.name) { provider in
+                            Text(provider.name).tag(provider.name)
+                        }
+                    }.labelsHidden().frame(width: 230)
+                }
+                if let info = currentModelInfo {
+                    LabeledContent("Capabilities") {
+                        HStack(spacing: 12) {
+                            capability("eye", "Vision", info.vision)
+                            capability("waveform", "Streaming", info.streaming && state.providerStreaming)
+                            capability("brain", "Reasoning", info.reasoning)
+                        }
+                    }
+                }
+                HStack(spacing: 8) {
+                    Picker("Model", selection: Binding(get: { state.model }, set: { state.model = $0; state.brainSettingsChanged() })) {
+                        if modelsModel.models.isEmpty || !modelsModel.models.contains(where: { $0.id == state.model }) {
+                            Text(state.model.isEmpty ? "Type a model ID" : state.model).tag(state.model)
+                        }
+                        ForEach(modelsModel.models) { m in
+                            Text(m.name == m.id ? m.id : "\(m.name) — \(m.id)").tag(m.id)
+                        }
+                    }
+                    .labelsHidden()
+                    .frame(maxWidth: 280)
+                    Button(modelsModel.loading ? "Refreshing…" : "Refresh Models") { refreshModels() }
+                        .disabled(modelsModel.loading || currentAccount == nil && !currentProvider.keyOptional && currentProvider.vendor != "ollama")
+                }
+                TextField("Model ID (free text)", text: Binding(get: { state.model }, set: { state.model = $0 }))
+                    .font(T.mono).textFieldStyle(.roundedBorder)
+                    .onSubmit { state.brainSettingsChanged() }
+                if let error = modelsModel.error {
+                    Text(error).font(T.callout).foregroundStyle(P.cutaway)
+                } else if let when = modelsModel.lastRefreshed {
+                    Text("Fetched \(modelsModel.models.count) model(s) at \(when.formatted(date: .omitted, time: .shortened)).")
+                        .font(T.caption).foregroundStyle(P.ink3)
+                }
+                if supportsBaseURL {
+                    HStack(spacing: 8) {
+                        TextField("Base URL", text: $baseURLDraft)
+                            .font(T.mono).textFieldStyle(.roundedBorder)
+                        Button("Apply Base URL") {
+                            let v = baseURLDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+                            if v.isEmpty { state.providerBaseURLs.removeValue(forKey: currentProvider.vendor) }
+                            else { state.providerBaseURLs[currentProvider.vendor] = v }
+                            connectionNote = nil
+                            refreshModels()
+                        }
+                    }
+                    Text(baseURLHint).font(T.caption).foregroundStyle(P.ink3)
+                }
+                if supportsReasoning {
+                    Picker("Reasoning effort", selection: Binding(get: { state.reasoningEffort }, set: {
+                        state.reasoningEffort = $0
+                        state.brainSettingsChanged()
+                    })) {
+                        Text("Model default").tag("")
+                        let efforts = currentModelInfo?.efforts ?? []
+                        ForEach(efforts.isEmpty ? ["low", "medium", "high"] : efforts, id: \.self) { e in
+                            Text(e).tag(e)
+                        }
+                    }
+                    .disabled(currentModelInfo?.reasoning == false)
+                }
+            }
+            if let account = currentAccount {
+                Section(header: FormHeader("API key")) {
+                    if KeychainStore.has(account: account) && !keyDraft.replacing {
+                        LabeledContent("Saved in Keychain") {
+                            HStack {
+                                Text(account).font(T.mono).foregroundStyle(P.ink2)
+                                Button("Replace") { keyDraft.beginReplacement() }
+                            }
+                        }
+                    } else {
+                        HStack(spacing: 6) {
+                            if revealKey {
+                                TextField("Paste the key", text: $keyDraft.value).font(T.mono)
+                            } else {
+                                SecureField("Paste the key", text: $keyDraft.value)
+                            }
+                            Button(revealKey ? "Hide" : "Show") { revealKey.toggle() }
+                                .accessibilityLabel(revealKey ? "Hide API key" : "Show API key")
+                            Button("Save") {
+                                if keyDraft.save(using: { KeychainStore.save($0, account: account) }) {
+                                    state.keySaved(account: account)
+                                    connectionNote = "Saved in Keychain."
+                                }
+                            }.disabled(!keyDraft.canSave)
+                        }
+                    }
+                    if keyDraft.saveFailed { Text("Could not save to Keychain. Try again.").foregroundStyle(P.cutaway) }
+                    if currentProvider.keyOptional {
+                        Text("Optional on a local server. Used as a Bearer token when saved; never written to files or logs.")
+                            .font(T.caption).foregroundStyle(P.ink3)
+                    }
+                    Text(currentProvider.keyHint).font(T.caption).foregroundStyle(P.ink3)
+                    HStack(spacing: 8) {
+                        Button("Test Connection") { testConnection() }
+                        if let note = connectionNote ?? state.diagnosticsNote {
+                            Text(note).font(T.callout).foregroundStyle(note.lowercased().contains("failed") || note.lowercased().contains("refused") || note.lowercased().contains("unavailable") ? P.cutaway : P.ink2)
+                                .lineLimit(2).textSelection(.enabled)
+                        }
+                    }
+                    Text("Keys stay in your login Keychain. Kamfall hands the selected model's key (and the OpenAI key, for voice) only to the brain it starts on this Mac, as that process's environment: never to files or logs.")
+                        .font(T.callout).foregroundStyle(P.ink2)
+                }
+            }
             brainSection
-            Section(header: FormHeader("API keys")) {
+            Section(header: FormHeader("All API keys")) {
                 Picker("Key", selection: $keyAccount) {
                     ForEach(BrainLaunch.keyAccounts, id: \.self) { Text($0).font(T.mono) }
                 }
@@ -231,14 +366,93 @@ struct SettingsView: View {
                         }.disabled(!keyDraft.canSave)
                     }
                 }
-                if keyDraft.saveFailed { Text("Could not save to Keychain. Try again.").foregroundStyle(.red) }
-                Text("Keys stay in your login Keychain. Freefall hands the selected model's key (and the OpenAI key, for voice) only to the brain it starts on this Mac, as that process's environment: never over the network, never to files or logs. Saving a key or changing the model restarts that brain. A brain you start yourself, or a remote one, uses its own environment.")
+                if keyDraft.saveFailed { Text("Could not save to Keychain. Try again.").foregroundStyle(P.cutaway) }
+            }
+        }
+        .onAppear {
+            loadBaseURL()
+            if modelsModel.models.isEmpty { refreshModels() }
+        }
+    }
+
+    var baseURLHint: String {
+        switch currentProvider.vendor {
+        case "opencode-go": return "Official OpenCode Go: https://opencode.ai/inference/go (leave blank for the official endpoint)."
+        case "opencode-zen": return "Official OpenCode Zen/Console: https://opencode.ai/inference"
+        default: return "OpenAI-compatible endpoint base, e.g. http://127.0.0.1:4096/v1 or https://gateway.example/v1"
+        }
+    }
+
+    func loadBaseURL() {
+        baseURLDraft = state.configuredBaseURL(vendor: currentProvider.vendor) ?? ""
+    }
+
+    func refreshModels() {
+        let key = currentAccount.flatMap { KeychainStore.read(account: $0) }
+        modelsModel.refresh(provider: currentProvider.name, vendor: currentProvider.vendor,
+                            baseURL: baseURLDraft.isEmpty ? nil : baseURLDraft, key: key)
+    }
+
+    func testConnection() {
+        connectionNote = "Testing \(currentProvider.name)…"
+        state.testProviderConnection { note in connectionNote = note }
+    }
+
+    func capability(_ symbol: String, _ title: String, _ on: Bool) -> some View {
+        HStack(spacing: 3) {
+            Image(systemName: on ? symbol : "\(symbol).slash").font(.system(size: 10))
+            Text(title).font(T.caption)
+        }
+        .foregroundStyle(on ? P.sky : P.ink3)
+        .accessibilityLabel("\(title): \(on ? "supported" : "not supported")")
+    }
+
+    var safety: some View { Form { safetySection } }
+
+    var advanced: some View {
+        Form {
+            Section(header: FormHeader("Planner limits")) {
+                Stepper(value: $state.maxTurns, in: 1...100) {
+                    LabeledContent("Maximum planner turns") { Text("\(state.maxTurns)").font(T.mono) }
+                }
+                Stepper(value: $state.modelTimeout, in: 10...600, step: 10) {
+                    LabeledContent("Model response timeout") { Text("\(Int(state.modelTimeout)) s").font(T.mono) }
+                }
+                Stepper(value: $state.connectTimeout, in: 5...120, step: 5) {
+                    LabeledContent("Connection timeout") { Text("\(Int(state.connectTimeout)) s").font(T.mono) }
+                }
+                Stepper(value: $state.maxTransientRetries, in: 0...5) {
+                    LabeledContent("Transient model retries") { Text("\(state.maxTransientRetries)").font(T.mono) }
+                }
+                Stepper(value: $state.maxNoProgress, in: 1...10) {
+                    LabeledContent("No-progress attempts before breaker") { Text("\(state.maxNoProgress)").font(T.mono) }
+                }
+                Stepper(value: $state.maxOutputTokens, in: 0...32000, step: 500) {
+                    LabeledContent("Max output tokens") { Text(state.maxOutputTokens == 0 ? "Planner default" : "\(state.maxOutputTokens)").font(T.mono) }
+                }
+                Toggle("Stream responses (recommended)", isOn: $state.providerStreaming)
+                Text("Changes apply to the next task and restart the brain Kamfall started. Verification, cancellation and the safety gate are never bypassed by faster settings.")
+                    .font(T.callout).foregroundStyle(P.ink2)
+            }
+            Section(header: FormHeader("Diagnostics")) {
+                HStack(spacing: 8) {
+                    Button("View Logs") { state.viewLogs() }
+                    Button("Export Sanitised Diagnostics") { _ = state.exportSanitisedDiagnostics() }
+                    Button("Clear Logs") { state.clearLogs() }
+                }
+                HStack(spacing: 8) {
+                    Button("Test Provider Connection") { state.testProviderConnection() }
+                    Button("Check Permissions") { _ = state.checkPermissionsNow() }
+                    Button("Restart Brain") { state.restartBrain() }
+                }
+                if let note = state.diagnosticsNote {
+                    Text(note).font(T.callout).foregroundStyle(P.ink2).textSelection(.enabled)
+                }
+                Text("Logs are local and owner-only (last \(BrainLogs.kept + 1) brain logs kept). Typed text, screenshots, audio and API keys are never written by default; exported diagnostics are scrubbed of keys and quoted text.")
                     .font(T.callout).foregroundStyle(P.ink2)
             }
         }
     }
-
-    var safety: some View { Form { safetySection } }
 
     var privacy: some View {
         Form {

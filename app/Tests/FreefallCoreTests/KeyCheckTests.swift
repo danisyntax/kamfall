@@ -11,7 +11,7 @@ import Testing
         for p in BrainLaunch.providers where p.keyAccount != nil {
             let r = try #require(KeyCheck.request(provider: p.name, key: " sk-test \n"), "\(p.name) has no check")
             #expect(r.httpMethod == "GET")
-            #expect(r.url?.scheme == "https")
+            #expect(r.url?.scheme == "https" || p.keyOptional)  // local/custom servers default to loopback http
             #expect(r.httpBody == nil)  // no prompt, no screenshot
             #expect(!(r.url?.absoluteString.contains("sk-test") ?? true), "\(p.name): key in the URL")
             let headers = r.allHTTPHeaderFields ?? [:]

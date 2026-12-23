@@ -12,13 +12,16 @@ from ..config import _is_loopback
 from ..redact import redact_provider_text
 from .base import ProviderError, StreamTiming, parse_retry_after
 
-DEFAULT_TIMEOUT = httpx.Timeout(connect=10.0, read=60.0, write=30.0, pool=10.0)
+# Kamfall defaults: connection timeout 15 s, model response timeout 120 s
+# (config.py connect_timeout_s / model_timeout_s; the brain also enforces the
+# response limit per request).
+DEFAULT_TIMEOUT = httpx.Timeout(connect=15.0, read=120.0, write=30.0, pool=10.0)
 # A model server on this computer (Ollama, LM Studio, vLLM...) may need well
 # over a minute before its first token on a modest GPU or the CPU, most of it
 # reading a large screenshot (public #1225). Nothing is billed and nothing
 # leaves the machine, so it gets longer; the task's own time limit
 # (max_seconds) still ends a run that takes too long.
-LOCAL_TIMEOUT = httpx.Timeout(connect=10.0, read=300.0, write=30.0, pool=10.0)
+LOCAL_TIMEOUT = httpx.Timeout(connect=15.0, read=300.0, write=30.0, pool=10.0)
 
 
 def timeout_for(url: str) -> httpx.Timeout:

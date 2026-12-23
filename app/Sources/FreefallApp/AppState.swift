@@ -215,6 +215,36 @@ final class AppState: ObservableObject {
     @Published var cursorSpeed: Theme.Buddy.Speed {
         didSet { defaults.set(cursorSpeed.rawValue, forKey: "cursorSpeed"); Theme.Buddy.speed = cursorSpeed }
     }
+    // Settings > Advanced (planner reliability). Defaults: 20 turns, 120 s
+    // response timeout, 15 s connect timeout, 2 transient retries, 2 no-progress attempts.
+    @Published var maxTurns: Int {
+        didSet { defaults.set(maxTurns, forKey: "maxTurns"); if maxTurns != oldValue { applyBrainSettings() } }
+    }
+    @Published var modelTimeout: Double {
+        didSet { defaults.set(modelTimeout, forKey: "modelTimeout"); if modelTimeout != oldValue { applyBrainSettings() } }
+    }
+    @Published var connectTimeout: Double {
+        didSet { defaults.set(connectTimeout, forKey: "connectTimeout"); if connectTimeout != oldValue { applyBrainSettings() } }
+    }
+    @Published var maxTransientRetries: Int {
+        didSet { defaults.set(maxTransientRetries, forKey: "maxTransientRetries"); if maxTransientRetries != oldValue { applyBrainSettings() } }
+    }
+    @Published var maxNoProgress: Int {
+        didSet { defaults.set(maxNoProgress, forKey: "maxNoProgress"); if maxNoProgress != oldValue { applyBrainSettings() } }
+    }
+    @Published var maxOutputTokens: Int {
+        didSet { defaults.set(maxOutputTokens, forKey: "maxOutputTokens"); if maxOutputTokens != oldValue { applyBrainSettings() } }
+    }
+    @Published var providerStreaming: Bool {
+        didSet { defaults.set(providerStreaming, forKey: "providerStreaming"); if providerStreaming != oldValue { applyBrainSettings() } }
+    }
+    @Published var reasoningEffort: String {
+        didSet { defaults.set(reasoningEffort, forKey: "reasoningEffort"); if reasoningEffort != oldValue { applyBrainSettings() } }
+    }
+    /// Custom base URLs per vendor (e.g. opencode-compatible, openai-compatible).
+    @Published var providerBaseURLs: [String: String] {
+        didSet { defaults.set(providerBaseURLs, forKey: "providerBaseURLs"); if providerBaseURLs != oldValue { applyBrainSettings() } }
+    }
     @Published var onboarded: Bool { didSet { defaults.set(onboarded, forKey: "onboarded") } }
     /// `screen` (default): the whole display goes to the model. `app`: Private
     /// mode, only `privateApp`'s windows.
@@ -356,6 +386,8 @@ final class AppState: ObservableObject {
     @Published var liveProvider: String { didSet { defaults.set(liveProvider, forKey: "liveProvider") } }
     /// One line about the brain: who runs it, or what went wrong, in plain words.
     @Published var brainNote: String?
+    /// Settings > Advanced diagnostics result line.
+    @Published var diagnosticsNote: String?
     /// "Use my ChatGPT plan": is the user's Codex CLI there and signed in (category only).
     @Published var chatgptSignIn: ChatGPTPlan.SignIn = .unchecked
     /// Onboarding's "Signed in on this Mac": each agent CLI's own status check (category only).
@@ -526,6 +558,15 @@ final class AppState: ObservableObject {
         voiceName = d.string(forKey: "voiceName") ?? ""
         voiceRate = d.object(forKey: "voiceRate") as? Double ?? 0.5
         pointerTolerance = PointerTolerance(rawValue: d.string(forKey: "pointerTolerance") ?? "") ?? .standard
+        maxTurns = d.object(forKey: "maxTurns") as? Int ?? 20
+        modelTimeout = d.object(forKey: "modelTimeout") as? Double ?? 120
+        connectTimeout = d.object(forKey: "connectTimeout") as? Double ?? 15
+        maxTransientRetries = d.object(forKey: "maxTransientRetries") as? Int ?? 2
+        maxNoProgress = d.object(forKey: "maxNoProgress") as? Int ?? 2
+        maxOutputTokens = d.object(forKey: "maxOutputTokens") as? Int ?? 0
+        providerStreaming = d.object(forKey: "providerStreaming") as? Bool ?? true
+        reasoningEffort = d.string(forKey: "reasoningEffort") ?? ""
+        providerBaseURLs = d.dictionary(forKey: "providerBaseURLs") as? [String: String] ?? [:]
         tasks = HistoryStore.load()
         // Before the set existed a plain flag was stored. An old `true`
         // counts as accepted for the current recipients (Live off): turning
@@ -558,7 +599,28 @@ final class AppState: ObservableObject {
     /// The voice is set to stay on this Mac: the Whisper server or a speech
     /// model downloaded in Settings > Voice. Live, which streams the mic, stays off.
     var voiceKeptLocal: Bool { voiceLocal || !speechModel.isEmpty }
-    var brainArguments: [String] { BrainLaunch.Voice(local: voiceLocal, language: voiceLanguage, model: speechModel).serveArguments }
+    var brainArguments: [String] {
+        var out = BrainLaunch.Voice(local: voiceLocal, language: voiceLanguage, model: speechModel).serveArguments
+        out += ["--max-turns", String(maxTurns),
+                "--model-timeout", String(Int(modelTimeout)),
+                "--connect-timeout", String(Int(connectTimeout)),
+                "--max-transient-retries", String(maxTransientRetries),
+                "--max-no-progress", String(maxNoProgress)]
+        if maxOutputTokens > 0 { out += ["--max-output-tokens", String(maxOutputTokens)] }
+        if !providerStreaming { out.append("--no-stream") }
+        if !reasoningEffort.isEmpty { out += ["--reasoning-effort", reasoningEffort] }
+        for vendor in providerBaseURLs.keys.sorted() {
+            let url = (providerBaseURLs[vendor] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            if !url.isEmpty { out += ["--base-url", "\(vendor)=\(url)"] }
+        }
+        return out
+    }
+
+    /// The base URL configured for a provider vendor in the app (or nil).
+    func configuredBaseURL(vendor: String) -> String? {
+        let v = (providerBaseURLs[vendor] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        return v.isEmpty ? nil : v
+    }
 
     /// What the connected brain says about its speech-to-text
     /// (`session.created.voice_local`); nil before it says so or for an older brain.
@@ -618,7 +680,8 @@ final class AppState: ObservableObject {
     /// its config file); nil for the company's own API. The onboarding key
     /// check sends the key there, as the brain will.
     func brainBaseURL(vendor: String) -> String? {
-        Disclosure.baseURL(vendor: vendor, env: ProcessInfo.processInfo.environment, configText: brainConfigText)
+        if let configured = configuredBaseURL(vendor: vendor) { return configured }
+        return Disclosure.baseURL(vendor: vendor, env: ProcessInfo.processInfo.environment, configText: brainConfigText)
     }
 
     /// Who receives per-app notes (the planner only), named like the disclosure.

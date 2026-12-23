@@ -19,12 +19,43 @@ from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
+import re
+
 from .clock import SessionClock
 from .typed_text import scrub, scrub_obj
 
+# Session logs kept in runs_dir; older ones are pruned when a new session opens.
+MAX_LOG_FILES = 20
+LOG_NAME = re.compile(r"\d{8}-\d{6}-[0-9a-f]{6}\.jsonl")
+
+
+def prune_logs(runs_dir: str | Path, keep: int = MAX_LOG_FILES, current: str = "") -> int:
+    """Remove the oldest session logs beyond ``keep``. Returns files removed."""
+    d = Path(runs_dir)
+    try:
+        logs = [p for p in d.iterdir() if p.is_file() and LOG_NAME.fullmatch(p.name) and p.name != current]
+    except OSError:
+        return 0
+    logs.sort(key=lambda p: p.stat().st_mtime, reverse=True)
+    removed = 0
+    for old in logs[max(0, keep - 1 if current else keep) :]:
+        try:
+            old.unlink()
+            removed += 1
+        except OSError:
+            pass
+    return removed
+
 
 class Telemetry:
-    def __init__(self, runs_dir: str | Path, clock: SessionClock, session_id: str | None = None, enabled: bool = True):
+    def __init__(
+        self,
+        runs_dir: str | Path,
+        clock: SessionClock,
+        session_id: str | None = None,
+        enabled: bool = True,
+        keep_logs: int = MAX_LOG_FILES,
+    ):
         self.clock = clock
         self.session_id = session_id or time.strftime("%Y%m%d-%H%M%S-") + uuid.uuid4().hex[:6]
         self.enabled = enabled
@@ -38,6 +69,7 @@ class Telemetry:
             self.path = d / f"{self.session_id}.jsonl"
             fd = os.open(self.path, os.O_CREAT | os.O_APPEND | os.O_WRONLY, 0o600)
             self._fh = os.fdopen(fd, "a", encoding="utf-8")
+            prune_logs(d, keep=max(1, keep_logs), current=self.path.name)
 
     def event(self, type_: str, **fields: Any) -> None:
         if not self._fh:
