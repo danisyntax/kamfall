@@ -651,6 +651,8 @@ if let i = argv.firstIndex(of: "--render-onboarding"), i + 1 < argv.count {
 } else if let i = argv.firstIndex(of: "--self-test"), i + 1 < argv.count {
     SelfTest.run(outDir: argv[i + 1])
 } else {
+    // Migrate Freefall Keychain items before AppState.shared reads key presence.
+    KeychainStore.migrateFromFreefall()
     let delegate = AppDelegate()
     app.delegate = delegate
     // Standard macOS desktop app: visible Dock icon, Cmd+Tab, menu bar. The

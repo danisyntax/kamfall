@@ -60,6 +60,12 @@ FREEFALL_SIGNING=stable app/scripts/bundle.sh
 FREEFALL_SIGN_ID="Developer ID Application: Name (TEAMID)" app/scripts/bundle.sh
 ```
 
+Kamfall's Swift targets build with **zero Swift compiler warnings**. On a Command Line Tools-only
+Mac (no full Xcode), SwiftPM's internal relocatable-object step may print an `ld` notice about
+`/Library/Developer/CommandLineTools/Developer/Library/Frameworks` not existing; that path is injected
+by Apple's CLT toolchain into SwiftPM, is not a Kamfall build setting, and cannot be created without
+root. With full Xcode or once Apple fixes the CLT layout, the notice disappears.
+
 `make app` uses a stable local signing identity (`Kamfall Local Signing` in
 `~/Library/Keychains/kamfall-signing.keychain-db`). Routine rebuilds keep Screen Recording,
 Accessibility and Microphone grants. **Switching the bundle identifier (`ai.kamfall.app`) or signing
