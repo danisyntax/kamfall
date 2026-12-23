@@ -103,6 +103,7 @@ def _config_from_args(args) -> Config:
         "max_no_progress": getattr(args, "max_no_progress", None),
         "max_output_tokens": getattr(args, "max_output_tokens", None),
         "provider_streaming": False if getattr(args, "no_stream", False) else None,
+        "ax_first": False if getattr(args, "no_ax_first", False) else None,
     }
     extra = {"app_provider": args.app_provider} if getattr(args, "app_provider", None) else {}
     cfg = load_config(getattr(args, "config", None), overrides, **extra)
@@ -1589,6 +1590,11 @@ def build_parser() -> argparse.ArgumentParser:
     serve.add_argument("--reasoning-effort", help="reasoning effort for providers that support it (e.g. low, medium, high)")
     serve.add_argument("--max-output-tokens", type=int, help="per-provider output token cap (0 = planner default)")
     serve.add_argument("--no-stream", action="store_true", help="disable provider streaming (not recommended)")
+    serve.add_argument(
+        "--no-ax-first",
+        action="store_true",
+        help="always attach screenshots even when accessibility elements are readable",
+    )
     serve.add_argument("--runs-dir", help="write a JSONL timing log per app session here (local only)")
     serve.add_argument("--pointer", help="pointer lane for `point` lines: dexter or dexter:ws://host:port/ws")
     serve.add_argument(

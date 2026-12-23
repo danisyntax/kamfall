@@ -26,6 +26,7 @@ from ..act.mapping import Mapping
 from ..clock import ActionTiming, SessionClock
 from .. import draw
 from ..commands import (
+    COORD_VERBS,
     GUIDE_VERBS,
     MAX_LABEL_CHARS,
     MAX_STROKE_POINTS,
@@ -45,6 +46,7 @@ from ..commands import (
 )
 from ..decide import base as dq
 from ..decide.base import Decider
+from ..elements import has_actionable_elements
 from ..open_links import SCHEME
 from ..providers.base import Message, Provider, ProviderError, blip_delay, next_step, unreadable_reply
 from ..redact import error_text
@@ -231,6 +233,10 @@ class BrainConfig:
     frames_per_turn: int = 1
     app_response_timeout_s: float = 1.5
     open_response_timeout_s: float = 6.0
+    # Jev-style fast AX-only mode: skip screenshot upload when the app exposes
+    # an actionable accessibility element table; automatically falls back to
+    # screenshots for custom/canvas apps (e.g. FL Studio), retries, or `look`.
+    ax_first: bool = False
     # Reliability controls (Settings > Advanced / config.py).
     model_timeout_s: float = 120.0
     max_transient_retries: int = 2
@@ -701,6 +707,8 @@ class Brain:
         self._blip_sleep = asyncio.sleep  # the wait before planning a turn again after a model blip; tests replace it
         self.last_point = None  # PointResult of the last `point` line
         self._inspected = False  # guide: this turn asked to inspect, so another turn follows
+        self._force_screenshot = False  # AX-first: next turn must attach a full screenshot
+        self._ax_only_turn = False  # True while the current turn sent no image
         self._showed = False  # guide: this turn had a line that was not refused
         self._refused_turn = False  # background: a global shortcut was refused, skip the rest of the turn
         # Mouse drawing this turn (commands.MAX_STROKES_PER_TURN, MAX_STROKE_POINTS):
@@ -1669,8 +1677,38 @@ class Brain:
             self._finish_timing(timing)
             return
         self._showed = True
+        if cmd.verb == "look":
+            self._inspected = True
+            self._force_screenshot = True
+            if assessment is not None:
+                assessment.cancel()
+            timing.dispatched_t = self.clock.now()
+            timing.extra["verdict"] = "allow"
+            self.feedback.append("Screenshot attached for the next turn.")
+            self.confirmed.append("look")
+            self.print("  look: screenshot requested for next turn")
+            self._log("look_requested", turn=timing.turn)
+            self._finish_timing(timing)
+            return
+        if self._ax_only_turn and cmd.verb in COORD_VERBS and cmd.verb != "inspect":
+            # Guard: never execute raw coordinates guessed without a screenshot.
+            self._not_run(cmd)
+            self._force_screenshot = True
+            if assessment is not None:
+                assessment.cancel()
+            timing.dispatched_t = self.clock.now()
+            timing.extra["verdict"] = "deny"
+            timing.extra["ax_only_coord_blocked"] = True
+            why = "No screenshot was attached this turn; sending one now so you can act accurately."
+            self.feedback.append(f"{cmd.as_written} skipped: {why}")
+            self.confirmed.append(f"{cmd.as_written} (skipped: requesting screenshot)")
+            self.print(f"  SKIPPED {cmd.raw}: coord without screenshot -> requesting screenshot")
+            self._log("ax_only_coord_blocked", turn=timing.turn, verb=cmd.verb)
+            self._finish_timing(timing)
+            return
         if cmd.verb == "inspect":
             self._inspected = True
+            self._force_screenshot = True
         # Focus as planned when this line streamed in, not after the lines
         # planned since (a later click may already have moved it).
         focused = self._focus_at.pop(id(cmd), None)
@@ -2113,6 +2151,22 @@ class Brain:
             or (self.frame_ready and frame is not None and not self.frame_ready(frame))
         )
 
+    def _needs_screenshot(self, frame: Frame, table) -> bool:
+        """True when this turn must attach the screenshot JPEG.
+
+        In Jev-style AX-first mode, standard macOS apps with an actionable
+        accessibility element table skip the image upload for speed and cost.
+        Custom/canvas apps (FL Studio), Guide mode, zoom crops, retries,
+        repeats, or explicit `look`/`inspect` requests always attach images.
+        """
+        if not self.cfg.ax_first:
+            return True
+        if self.cfg.guide or self._force_screenshot or bool(self.extra_images):
+            return True
+        if self._repeat_streak > 0 or getattr(self, "_recoveries", 0) > 0 or self._refused_streak > 0:
+            return True
+        return not has_actionable_elements(table)
+
     async def _turn(self, turn: int) -> tuple[int, bool]:
         """Run one planner turn. Returns (#commands, stopped_early)."""
         frames = self.ring.latest(self.cfg.frames_per_turn)
@@ -2171,14 +2225,22 @@ class Brain:
             app_notes=self.app_notes.for_app(self.notes_app()) if self.app_notes else None,
             frontmost=self.frontmost_app(),
         )
+        needs_img = self._needs_screenshot(frame, table)
+        ax_only = not needs_img
+        self._ax_only_turn = ax_only
+        parts["ax_only"] = ax_only
         context = build_context(**parts)
         # Private hints (the user's memory) and per-app notes reach the model but never the run log.
         logged = build_context(
             **{**parts, "hints": [h for h in self.hints if h not in self.private_hints], "app_notes": None}
         )
         self.feedback = []
-        images = list(frames) + self.extra_images
-        self.extra_images = []
+        if ax_only:
+            images = []
+        else:
+            images = list(frames) + self.extra_images
+            self.extra_images = []
+            self._force_screenshot = False
         prompt = system_prompt(
             self.space,
             pointer=self.pointer is not None and not self.cfg.guide,
@@ -2191,10 +2253,15 @@ class Brain:
             draw_visible=self.cfg.draw_visible,
         )
         messages = [Message("system", prompt), Message("user", context)]
-        self.print(
-            f"turn {turn}: frame #{frame.seq} age {1000 * (request_t - obs_t):.0f} ms, "
-            f"{frame.width}x{frame.height}, {len(frame.jpeg) // 1024} KB -> {self.provider.name}"
-        )
+        if ax_only:
+            self.print(
+                f"turn {turn}: AX-only ({len(table) if table else 0} elements, 0 KB) -> {self.provider.name}"
+            )
+        else:
+            self.print(
+                f"turn {turn}: frame #{frame.seq} age {1000 * (request_t - obs_t):.0f} ms, "
+                f"{frame.width}x{frame.height}, {len(frame.jpeg) // 1024} KB -> {self.provider.name}"
+            )
         self._log(
             "turn",
             turn=turn,
@@ -2203,6 +2270,8 @@ class Brain:
             request_t=request_t,
             context=logged,
             elements=len(table) if table else 0,
+            ax_only=ax_only,
+            images=len(images),
         )
 
         parser = LineParser(width=frame.width, height=frame.height, space=self.space, elements=table if table else None)

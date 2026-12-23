@@ -141,6 +141,7 @@ CWD_CONFIG_UNTRUSTED = frozenset(
         "connect_timeout_s",
         "max_transient_retries",
         "max_no_progress",
+        "ax_first",
         "max_output_tokens",
         "provider_streaming",
         "custom_headers",
@@ -233,6 +234,10 @@ class Config:
     # An `open` can take several seconds (cold app launch): wait longer for
     # the screen to show the opened app before the next planner turn.
     open_response_timeout_s: float = 6.0
+    # Jev-style fast AX-only mode: skip screenshot upload when the app provides
+    # a rich interactive accessibility element table. Custom/canvas apps (e.g.
+    # FL Studio) and retries automatically fall back to full screenshots.
+    ax_first: bool = True
     coordinate_space: str = "auto"  # how the planner writes X Y: auto (per provider) | pixels | norm1000
     # Planner reliability (Settings > Advanced). Model response and connection
     # timeouts are enforced per provider request; transient retries and the

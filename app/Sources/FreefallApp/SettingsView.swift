@@ -138,6 +138,13 @@ struct SettingsView: View {
                     .frame(width: 240)
                 }
                 Text(state.pointerTolerance.note + " Used in Drive and Dry-run.").font(T.callout).foregroundStyle(P.ink2)
+                Toggle(isOn: $state.axFirst) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Fast AX-only mode")
+                        Text("Skips screenshot uploads when the app provides a readable list of buttons and fields (Safari, Finder, Mail, Notes). Automatically attaches a screenshot for custom apps like FL Studio, retries, or when the model asks to look.")
+                            .font(T.callout).foregroundStyle(P.ink2)
+                    }
+                }
             }
             Section(header: FormHeader("Drawing on screen")) {
                 Toggle(isOn: $state.drawingOn) {

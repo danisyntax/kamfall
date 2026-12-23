@@ -1026,6 +1026,7 @@ class Session:
                 model_timeout_s=cfg.model_timeout_s,
                 max_transient_retries=cfg.max_transient_retries,
                 max_no_progress=cfg.max_no_progress,
+                ax_first=cfg.ax_first,
                 coordinate_space=cfg.coordinate_space,
                 language=cfg.stt_language,
                 guide=guide,

@@ -57,6 +57,7 @@ VERBS = {
     "release",
     "wait",
     "inspect",
+    "look",
     "say",
     "done",
     "task",
@@ -107,7 +108,7 @@ COORD_VERBS = POINTER | {"point_at", "circle", "arrow", "highlight", "copy"}
 # Everything Guide mode lets through. Anything else (including `open`) is
 # refused in code (brain and client), so a verb added later is refused until
 # it is listed here.
-GUIDE_VERBS = {"say", "done", "note", "task", "wait", "inspect"} | SHOW_VERBS
+GUIDE_VERBS = {"say", "done", "note", "task", "wait", "inspect", "look"} | SHOW_VERBS
 STRING_VERBS = {"type", "say", "done", "note", "point", "open"}
 MAX_WAIT_MS = 10_000
 MIN_COPY_PX = 8  # copy X Y W H: smaller than this is a slip, not a picture
@@ -485,6 +486,9 @@ def parse_line(
         if not in_bounds(v[0], v[1]):
             return bad("scroll point outside screenshot")
         return Command("scroll", {"x": v[0], "y": v[1], "dx": v[2], "dy": v[3]}, raw, index)
+
+    if verb == "look":
+        return Command("look", {}, raw, index)
 
     if verb == "inspect":
         v = _nums(tokens, 4)

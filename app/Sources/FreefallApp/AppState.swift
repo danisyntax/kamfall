@@ -241,6 +241,9 @@ final class AppState: ObservableObject {
     @Published var providerStreaming: Bool {
         didSet { defaults.set(providerStreaming, forKey: "providerStreaming"); if providerStreaming != oldValue { applyBrainSettings() } }
     }
+    @Published var axFirst: Bool {
+        didSet { defaults.set(axFirst, forKey: "axFirst"); if axFirst != oldValue { applyBrainSettings() } }
+    }
     @Published var reasoningEffort: String {
         didSet { defaults.set(reasoningEffort, forKey: "reasoningEffort"); if reasoningEffort != oldValue { applyBrainSettings() } }
     }
@@ -600,6 +603,7 @@ final class AppState: ObservableObject {
         connectTimeout = d.object(forKey: "connectTimeout") as? Double ?? 15
         maxTransientRetries = d.object(forKey: "maxTransientRetries") as? Int ?? 2
         maxNoProgress = d.object(forKey: "maxNoProgress") as? Int ?? 2
+        axFirst = d.object(forKey: "axFirst") as? Bool ?? true
         maxOutputTokens = d.object(forKey: "maxOutputTokens") as? Int ?? 0
         providerStreaming = d.object(forKey: "providerStreaming") as? Bool ?? true
         reasoningEffort = d.string(forKey: "reasoningEffort") ?? ""
@@ -667,6 +671,7 @@ final class AppState: ObservableObject {
                 "--max-no-progress", String(maxNoProgress)]
         if maxOutputTokens > 0 { out += ["--max-output-tokens", String(maxOutputTokens)] }
         if !providerStreaming { out.append("--no-stream") }
+        if !axFirst { out.append("--no-ax-first") }
         if !reasoningEffort.isEmpty { out += ["--reasoning-effort", reasoningEffort] }
         for vendor in providerBaseURLs.keys.sorted() {
             let url = (providerBaseURLs[vendor] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)

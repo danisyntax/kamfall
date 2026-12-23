@@ -146,6 +146,60 @@ class ElementTable:
         return "; ".join(parts)
 
 
+# Interactive roles that make an AX table usable without a screenshot
+# (Jev-style text-first mode). Custom canvas apps like FL Studio expose none
+# or only window chrome, so those automatically fall back to screenshots.
+ACTIONABLE_ROLE_TOKENS = (
+    "button",
+    "link",
+    "textfield",
+    "textarea",
+    "searchfield",
+    "combobox",
+    "popupbutton",
+    "checkbox",
+    "radio",
+    "tab",
+    "menuitem",
+    "switch",
+    "row",
+    "cell",
+    "slider",
+    "stepper",
+    "disclosure",
+    "textbox",
+    "listbox",
+    "option",
+    "menu",
+)
+CHROME_NAMES = frozenset({"close", "minimize", "minimise", "zoom", "full screen", "fullscreen", "enter full screen"})
+
+
+def actionable_count(table: ElementTable | None) -> int:
+    """Count enabled interactive elements excluding standard window chrome."""
+    if table is None:
+        return 0
+    count = 0
+    for el in table.elements.values():
+        if el.get("enabled") is False:
+            continue
+        role = str(el.get("role") or "").lower()
+        if not any(tok in role for tok in ACTIONABLE_ROLE_TOKENS):
+            continue
+        if role.endswith("closebutton") or role.endswith("minimizebutton") or role.endswith("zoombutton") or role.endswith("fullscreenbutton"):
+            continue
+        name = element_name(el).strip().lower()
+        if role in ("axbutton", "button") and name in CHROME_NAMES and not el.get("layer"):
+            continue
+        count += 1
+    return count
+
+
+def has_actionable_elements(table: ElementTable | None, minimum: int = 3) -> bool:
+    """True when the AX table has enough interactive controls to skip the screenshot."""
+    return actionable_count(table) >= minimum
+
+
 def parse_table(data: dict) -> ElementTable:
     """Validate an `ax.elements` payload. Raises ValueError when malformed.
 
