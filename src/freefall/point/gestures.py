@@ -1,10 +1,10 @@
-"""Dexter step rows to Freefall command lines (pure, no I/O).
+"""Dexter step rows to Kamfall command lines (pure, no I/O).
 
 A Dexter step is a few mouse rows 33 ms apart, all aimed at one cursor
 target: (x, y) in 0..1 of the capture, left and right button levels, and a
 scroll level. The model picks one gesture per step (move, hold, click, double
 click, right click, scroll up, scroll down); `classify` reads it back from the
-rows. `Lane` turns gestures into ordinary Freefall lines (`move`, `click`,
+rows. `Lane` turns gestures into ordinary Kamfall lines (`move`, `click`,
 `double`, `click X Y right`, `scroll`, `drag`), so they go through the same
 safety gate, modes and client executor as any planner line.
 

@@ -4,7 +4,7 @@ import CoreMedia
 import Foundation
 import FreefallCore
 import ImageIO
-import ScreenCaptureKit
+@preconcurrency import ScreenCaptureKit
 import UniformTypeIdentifiers
 
 /// One encoded screen frame, ready for the wire.
@@ -67,7 +67,11 @@ public struct CaptureOptions: Sendable {
 /// Continuous ScreenCaptureKit capture of one display, change-gated by
 /// SCFrameStatus plus a cheap luma diff, downscaled, JPEG, session-clock
 /// timestamped, with strictly increasing sequence numbers.
-public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate {
+/// ScreenCaptureKit types are not annotated Sendable in the SDK; the capturer
+/// serialises all mutable state through its queue/lock.
+private struct UncheckedSendable<T>: @unchecked Sendable { let value: T }
+
+public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Sendable {
     public let options: CaptureOptions
     let clock: SessionClock
     let onFrame: (CapturedFrame) -> Void
@@ -136,7 +140,7 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate {
         if plan == .refuse {
             let why = options.targetApp.map { "target app '\($0)' has no capturable window; not capturing anything else" }
                 ?? "Private mode needs an app to share; not capturing anything"
-            throw NSError(domain: "Freefall", code: 2, userInfo: [NSLocalizedDescriptionKey: why])
+            throw NSError(domain: "Kamfall", code: 2, userInfo: [NSLocalizedDescriptionKey: why])
         }
         // With a target app, capture the display that holds its first
         // on-screen window (it may live on a secondary display).
@@ -147,7 +151,7 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate {
             displayID = d.displayID
         }
         guard let scDisplay = content.displays.first(where: { $0.displayID == displayID }) ?? content.displays.first else {
-            throw NSError(domain: "Freefall", code: 1, userInfo: [NSLocalizedDescriptionKey: "no display to capture"])
+            throw NSError(domain: "Kamfall", code: 1, userInfo: [NSLocalizedDescriptionKey: "no display to capture"])
         }
         fullDisplay = Displays.geometry(for: scDisplay.displayID)
         display = fullDisplay
@@ -180,15 +184,16 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate {
         try await s.startCapture()
         stream = s
         lastRegionCheck = clock.now()
+        let boxed = UncheckedSendable(value: filter)
         queue.async { [self] in
-            snapshotFilter = filter
+            snapshotFilter = boxed.value
             lastCallback = clock.now()
             if !stopped { startWatchdog() }
         }
         if stopped { stop() }  // stop() raced the asynchronous start
     }
 
-    static let stoppedError = NSError(domain: "Freefall", code: 3, userInfo: [NSLocalizedDescriptionKey: "capture stopped"])
+    static let stoppedError = NSError(domain: "Kamfall", code: 3, userInfo: [NSLocalizedDescriptionKey: "capture stopped"])
 
     /// Set once by stop() (or when the bound process goes away); no frame is
     /// emitted afterwards.
@@ -449,7 +454,8 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate {
                 let me = ProcessInfo.processInfo.processIdentifier
                 let filter = Self.displayFilter(d, content: content, includeOwn: includeOwn, me: me)
                 try? await s.updateContentFilter(filter)
-                self.queue.async { self.snapshotFilter = filter }  // quiet-stream snapshots see the same windows
+                let boxed = UncheckedSendable(value: filter)
+                self.queue.async { self.snapshotFilter = boxed.value }  // quiet-stream snapshots see the same windows
             }
         }
     }
@@ -488,7 +494,7 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate {
     func wireMaskLog() {
         SecureFieldMask.shared.onLog = { [weak self] in self?.onLog?($0) }
     }
-    public static let needsAccessibility = "Freefall needs Accessibility access to hide password fields, so no screen is sent until it is allowed in System Settings > Privacy & Security > Accessibility."
+    public static let needsAccessibility = "Kamfall needs Accessibility access to hide password fields, so no screen is sent until it is allowed in System Settings > Privacy & Security > Accessibility."
 
     /// Password manager windows on screen now (Quartz points), blacked out
     /// with the password fields. Replaceable in tests.

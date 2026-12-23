@@ -191,7 +191,7 @@ final class AppState: ObservableObject {
     @Published var showBuddy: Bool { didSet { defaults.set(showBuddy, forKey: "showBuddy"); overlay.model.visible = showBuddy } }
     @Published var followCursor: Bool { didSet { defaults.set(followCursor, forKey: "followCursor"); overlay.model.followPointer = followCursor } }
     @Published var speed: Double { didSet { defaults.set(speed, forKey: "speed") } }
-    @Published var letModelSeeFreefall: Bool { didSet { defaults.set(letModelSeeFreefall, forKey: "seeFreefall") } }
+    @Published var letModelSeeFreefall: Bool { didSet { defaults.set(letModelSeeFreefall, forKey: "seeKamfall") } }
     /// Settings > Privacy: black out password manager windows in every frame (on by default).
     @Published var hidePasswordManagers: Bool {
         didSet {
@@ -316,7 +316,7 @@ final class AppState: ObservableObject {
     /// "Play a test reply" (onboarding and Settings > Voice): one fixed line in
     /// the picked voice. No microphone, no brain. The cloud voice sends only
     /// this line to OpenAI, and only with its key saved; otherwise it plays on this Mac.
-    static let testReplyText = "Hi, I'm Freefall. Hold the talk keys and tell me what to do."
+    static let testReplyText = "Hi, I'm Kamfall. Hold the talk keys and tell me what to do."
     var testVoice: SpeechEngine?
 
     func playTestReply(_ text: String = AppState.testReplyText) {
@@ -329,6 +329,8 @@ final class AppState: ObservableObject {
 
     /// Opens onboarding again (Settings > General). Set by the app delegate.
     var runOnboarding: () -> Void = {}
+    /// Opens the floating command box from the main window. Set by the app delegate.
+    var openCommandBox: (() -> Void)?
 
     /// Shortcuts, microphone and memory (one JSON value in UserDefaults).
     @Published var companion: CompanionSettings {
@@ -388,6 +390,19 @@ final class AppState: ObservableObject {
     @Published var brainNote: String?
     /// Settings > Advanced diagnostics result line.
     @Published var diagnosticsNote: String?
+    /// Paused task title (Pause stops the active plan; Resume asks again from
+    /// the current fresh screen). Cleared by Stop and when a task starts.
+    @Published var pausedTaskTitle: String?
+    /// Keep running when the main window is closed (off by default: closing
+    /// the main window stops automation unless the user explicitly opts in).
+    @Published var keepRunningOnClose: Bool {
+        didSet { defaults.set(keepRunningOnClose, forKey: "keepRunningOnClose") }
+    }
+    /// Show the optional menu-bar extra (the app is a regular Dock app).
+    @Published var showMenuBarIcon: Bool {
+        didSet { defaults.set(showMenuBarIcon, forKey: "showMenuBarIcon"); menuBarIconChanged?() }
+    }
+    var menuBarIconChanged: (() -> Void)?
     /// "Use my ChatGPT plan": is the user's Codex CLI there and signed in (category only).
     @Published var chatgptSignIn: ChatGPTPlan.SignIn = .unchecked
     /// Onboarding's "Signed in on this Mac": each agent CLI's own status check (category only).
@@ -489,6 +504,9 @@ final class AppState: ObservableObject {
         self.microphones = microphones
         self.mic = mic
         let d = store
+        // Non-destructive migration from Freefall settings: copy keys the new
+        // Kamfall store does not have yet; the old domain is left untouched.
+        Self.migrateLegacyDefaults(into: d)
         // Not ⌃Space on a Mac where macOS switches the input source on it: the
         // default, and a saved ⌃Space once (the popover says so). Sample and
         // self-test settings keep the plain default.
@@ -537,7 +555,7 @@ final class AppState: ObservableObject {
         showBuddy = d.object(forKey: "showBuddy") as? Bool ?? true
         followCursor = d.object(forKey: "followCursor") as? Bool ?? true
         speed = d.object(forKey: "speed") as? Double ?? 0.5
-        letModelSeeFreefall = d.bool(forKey: "seeFreefall")
+        letModelSeeFreefall = d.bool(forKey: "seeKamfall")
         hidePasswordManagers = d.object(forKey: "hidePasswordManagers") as? Bool ?? true
         drawingOn = d.object(forKey: "drawingOn") as? Bool ?? true
         drawingsVisible = d.object(forKey: "drawingsVisible") as? Bool ?? true
@@ -567,6 +585,8 @@ final class AppState: ObservableObject {
         providerStreaming = d.object(forKey: "providerStreaming") as? Bool ?? true
         reasoningEffort = d.string(forKey: "reasoningEffort") ?? ""
         providerBaseURLs = d.dictionary(forKey: "providerBaseURLs") as? [String: String] ?? [:]
+        keepRunningOnClose = d.bool(forKey: "keepRunningOnClose")  // off by default
+        showMenuBarIcon = d.object(forKey: "showMenuBarIcon") as? Bool ?? true
         tasks = HistoryStore.load()
         // Before the set existed a plain flag was stored. An old `true`
         // counts as accepted for the current recipients (Live off): turning
@@ -582,6 +602,26 @@ final class AppState: ObservableObject {
         Theme.Buddy.speed = cursorSpeed  // didSet does not run in init
         overlay.drawing.setVisibleToModel(drawingsVisible)
         if !drawingOn { overlay.drawing.store.setPaused(true) }
+    }
+
+    /// Copy settings from the old Freefall UserDefaults domain (and the old
+    /// standard domain when upgrading in place) without deleting anything.
+    static func migrateLegacyDefaults(into store: UserDefaults) {
+        guard store === UserDefaults.standard else { return }
+        var legacy: [[String: Any]] = []
+        if let old = UserDefaults(suiteName: "ai.freefall.app")?.persistentDomain(forName: "ai.freefall.app") {
+            legacy.append(old)
+        }
+        if let current = store.persistentDomain(forName: Bundle.main.bundleIdentifier ?? "ai.kamfall.app"),
+           current["onboarded"] != nil, legacy.isEmpty {
+            return
+        }
+        for dict in legacy {
+            for (key, value) in dict where store.object(forKey: key) == nil {
+                if key.hasPrefix("NS") || key == "AppleLanguages" || key == "AppleLocale" { continue }
+                store.set(value, forKey: key)
+            }
+        }
     }
 
     /// macOS's own shortcut table and enabled keyboards (read-only preferences).
@@ -672,8 +712,11 @@ final class AppState: ObservableObject {
     }
 
     var brainConfigText: String? {
-        let config = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".config/freefall/config.toml")
-        return try? String(contentsOf: config, encoding: .utf8)
+        let home = FileManager.default.homeDirectoryForCurrentUser
+        let new = home.appendingPathComponent(".config/kamfall/config.toml")
+        if let text = try? String(contentsOf: new, encoding: .utf8) { return text }
+        let old = home.appendingPathComponent(".config/freefall/config.toml")
+        return try? String(contentsOf: old, encoding: .utf8)
     }
 
     /// A vendor's custom base URL as the brain will read it (environment, then
@@ -837,7 +880,7 @@ final class AppState: ObservableObject {
         if firstLook, !OnboardingFlow.firstLookAllowed(autoStartBrain: autoStartBrain, brainURL: url.absoluteString,
                                                        sessionOpen: false) {
             status = .off
-            failPending("The first look needs Freefall to start its own brain on this Mac (Settings > Brain).")
+            failPending("The first look needs Kamfall to start its own brain on this Mac (Settings > Brain).")
             return
         }
         status = .connecting
@@ -1095,7 +1138,7 @@ final class AppState: ObservableObject {
             if n.full != n.short { self?.showProblem(n.full) }
         }
         s.events.clock = { [weak self] c in self?.clock(c) }
-        s.events.log = { NSLog("Freefall: %@", $0) }
+        s.events.log = { NSLog("Kamfall: %@", $0) }
     }
 
     /// `replay`: History's "Replay in Dry-run". The title may have been written
@@ -1104,6 +1147,7 @@ final class AppState: ObservableObject {
     func ask(_ text: String, replay: Bool = false) {
         let t = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !t.isEmpty else { return }
+        if !replay { pausedTaskTitle = nil }
         // Name a missing permission now, instead of sending a request no frame can follow.
         if let problem = checkReadiness(for: .typed) {
             notify(CompanionNotice(short: problem.short, full: problem.full), state: .error)
@@ -1249,6 +1293,48 @@ final class AppState: ObservableObject {
         pendingText.removeAll()  // a request still waiting for the brain is dropped too
         session?.userStop()
         cancelFirstLook("Stopped before it finished.")
+    }
+
+    // MARK: - Main window automation controls
+
+    var isRunning: Bool { current != nil }
+    var isPaused: Bool { pausedTaskTitle != nil && current == nil }
+
+    /// Start the typed command (or the draft in the main window).
+    func startAutomation(_ text: String? = nil) {
+        let cmd = (text ?? draft).trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cmd.isEmpty else { return }
+        pausedTaskTitle = nil
+        draft = cmd
+        ask(cmd)
+    }
+
+    /// Pause: stop the active plan immediately and remember what was running so
+    /// Resume can ask again from the fresh screen. No actions run while paused.
+    func pauseAutomation() {
+        if let title = current?.title, !title.isEmpty {
+            pausedTaskTitle = title
+        }
+        stop()
+        overlay.model.set(state: .paused, text: "Paused")
+    }
+
+    /// Resume: run the paused task again from the current screen (fresh
+    /// screenshot, no stale commands). Does nothing when not paused.
+    func resumeAutomation() {
+        guard let title = pausedTaskTitle, !title.isEmpty else { return }
+        pausedTaskTitle = nil
+        ask(title, replay: true)
+    }
+
+    /// Stop from the main window or emergency shortcut: cancels everything,
+    /// clears paused state, closes mic audio and never auto-restarts.
+    func stopAutomation() {
+        pausedTaskTitle = nil
+        if listening { stopListening() }
+        if live { setLive(false) }
+        stop()
+        overlay.model.set(state: .paused, text: "Stopped")
     }
 
     /// Ends a first look that did not finish (Stop, a mode change).
@@ -1650,7 +1736,7 @@ enum HistoryStore {
     /// Off for `--self-test`: its dry run never reads or joins the user's history.
     static var enabled = true
     static var url: URL {
-        let dir = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("Freefall")
+        let dir = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("Kamfall")
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         return dir.appendingPathComponent("history.json")
     }

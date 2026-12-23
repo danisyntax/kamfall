@@ -261,3 +261,60 @@ def test_the_catalog_is_pinned_and_each_spec_makes_a_recognizer():
 def test_language_follows_the_user(monkeypatch):
     monkeypatch.setenv("FREEFALL_SPEECH_LANGUAGE", "fr-FR")
     assert local_speech.language(("en", "de", "es", "fr")) == "fr"
+
+
+def test_incomplete_download_resumes_from_a_dead_process_with_range(files):
+    folder = local_speech.model_dir(SPEC)
+    pdir = folder / ".partial"
+    pdir.mkdir(parents=True)
+    data = files["a.onnx"]
+    half = len(data) // 2
+    (pdir / "a.onnx.999999.deadbeef.part").write_bytes(data[:half])
+    seen_headers = []
+
+    def handler(request):
+        name = request.url.path.rsplit("/", 1)[-1]
+        if name not in files:
+            return httpx.Response(404)
+        body = files[name]
+        rng = request.headers.get("range")
+        if name == "a.onnx" and rng:
+            start = int(rng.removeprefix("bytes=").split("-")[0])
+            seen_headers.append(start)
+            return httpx.Response(206, content=body[start:],
+                                  headers={"Content-Range": f"bytes {start}-{len(body)-1}/{len(body)}"})
+        return httpx.Response(200, content=body)
+
+    local_speech.install(SPEC, http=httpx.Client(transport=httpx.MockTransport(handler)))
+    assert local_speech.installed(SPEC)
+    assert (local_speech.model_dir(SPEC) / "a.onnx").read_bytes() == data
+    assert seen_headers == [half]
+    assert not list((local_speech.model_dir(SPEC) / ".partial").glob("*.part"))
+
+
+def test_server_ignoring_range_restarts_cleanly(files):
+    folder = local_speech.model_dir(SPEC)
+    pdir = folder / ".partial"
+    pdir.mkdir(parents=True)
+    (pdir / "a.onnx.999999.deadbeef.part").write_bytes(b"stale")
+    local_speech.install(SPEC, http=web(files))  # mock always answers 200 full body
+    assert (local_speech.model_dir(SPEC) / "a.onnx").read_bytes() == files["a.onnx"]
+
+
+def test_stats_speed_eta_storage_and_clean_deletion(files):
+    events = []
+    local_speech.install(SPEC, detail=events.append, http=web(files))
+    assert events and events[-1]["total"] == 5010 and events[-1]["done"] == 5010
+    assert "speed" in events[-1] and "eta" in events[-1]
+    used = local_speech.storage_bytes([SPEC])
+    assert used >= 5010
+    local_speech.remove(SPEC)
+    assert not local_speech.model_dir(SPEC).exists()
+    assert local_speech.storage_bytes([SPEC]) == 0
+
+
+def test_bad_checksum_deletes_the_partial_and_does_not_look_installed(files):
+    with pytest.raises(local_speech.LocalSpeechError, match="not the expected"):
+        local_speech.install(SPEC, http=web({**files, "a.onnx": b"x" * 5000}))
+    assert not local_speech.installed(SPEC)
+    assert not list(local_speech.model_dir(SPEC).rglob("*.part"))

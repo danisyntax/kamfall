@@ -13,6 +13,12 @@ final class SpeechModels: ObservableObject {
     @Published var needsRuntime = false  // this brain has no local-stt extra: nothing to download into
     @Published private(set) var removing: String?  // the model being removed
     @Published private(set) var removalErrors: [String: String] = [:]  // why the last remove failed, by model
+    @Published private(set) var paused = false
+    @Published private(set) var downloadDone: Double = 0
+    @Published private(set) var downloadTotal: Double = 0
+    @Published private(set) var downloadSpeed: Double = 0  // bytes per second
+    @Published private(set) var downloadETA: Double = 0  // seconds
+    @Published private(set) var storageBytes: Int64 = 0
     private var process: Process?
     /// The brain's command line for `speech-model ...`; a fake tool in tests.
     var tool: ([String]) throws -> (executable: String, arguments: [String]) = {
@@ -33,6 +39,7 @@ final class SpeechModels: ObservableObject {
         run(["status"]) { [weak self] line in
             if line == "unavailable" { self?.available = false }
             if line == "needs-runtime" { self?.needsRuntime = true }
+            if line.hasPrefix("storage "), let b = Int64(line.dropFirst(8)) { self?.storageBytes = b }
             if LocalSpeechModel.status(line: line) != nil { self?.available = true; self?.flow.status(line: line) }
         } end: { _ in }
     }
@@ -41,11 +48,42 @@ final class SpeechModels: ObservableObject {
     func install(_ id: String, then done: @escaping () -> Void) {
         guard process == nil, flow.begin(id) else { return }
         removalErrors[id] = nil
+        paused = false
+        downloadDone = 0; downloadTotal = 0; downloadSpeed = 0; downloadETA = 0
         run(["install", id]) { [weak self] line in
-            self?.flow.install(line: line)
+            guard let self else { return }
+            if line.hasPrefix("stats ") {
+                let f = line.split(separator: " ").dropFirst().compactMap { Double($0) }
+                if f.count == 4 {
+                    self.downloadDone = f[0]; self.downloadTotal = f[1]
+                    self.downloadSpeed = f[2]; self.downloadETA = f[3]
+                }
+                return
+            }
+            self.flow.install(line: line)
         } end: { [weak self] _ in
-            if self?.flow.ended() == id { done() }
+            guard let self else { return }
+            self.paused = false
+            let ready = self.flow.ended()
+            if ready == id {
+                self.storageBytes += Int64(max(0, self.downloadTotal))
+                done()
+            }
         }
+    }
+
+    /// Pause the download process (SIGSTOP). Resume continues it; Cancel
+    /// terminates it and leaves the verified-hash partial for the next attempt.
+    func pause() {
+        guard let p = process, !paused else { return }
+        p.suspend()
+        paused = true
+    }
+
+    func resume() {
+        guard let p = process, paused else { return }
+        p.resume()
+        paused = false
     }
 
     func remove(_ id: String) {
@@ -66,10 +104,25 @@ final class SpeechModels: ObservableObject {
     }
 
     func cancel() {
+        if paused { process?.resume() }
         process?.terminate()
         process = nil
         removing = nil
+        paused = false
         flow.cancel()
+    }
+
+    static func formatBytes(_ b: Double) -> String {
+        if b >= 1_073_741_824 { return String(format: "%.2f GB", b / 1_073_741_824) }
+        if b >= 1_048_576 { return String(format: "%.1f MB", b / 1_048_576) }
+        if b >= 1024 { return String(format: "%.0f KB", b / 1024) }
+        return String(format: "%.0f B", b)
+    }
+
+    static func formatETA(_ s: Double) -> String {
+        guard s.isFinite, s > 0 else { return "—" }
+        if s >= 60 { return String(format: "%dm %02ds", Int(s) / 60, Int(s) % 60) }
+        return String(format: "%.0fs", s)
     }
 
     /// Runs the tool off the main thread; `line` and `end` come on it, and
@@ -87,8 +140,14 @@ final class SpeechModels: ObservableObject {
         p.standardError = FileHandle.nullDevice
         p.standardInput = FileHandle.nullDevice
         process = p
-        func onMain(_ f: @escaping () -> Void) {
-            DispatchQueue.main.async { [weak self] in if self?.process === p { f() } }
+        let onMain: (@escaping () -> Void) -> Void = { [weak self] f in
+            DispatchQueue.main.async { if self?.process === p { f() } }
+        }
+        let finish: (Bool) -> Void = { [weak self] ok in
+            DispatchQueue.main.async {
+                if self?.process === p { self?.process = nil }
+                end(ok)
+            }
         }
         DispatchQueue.global().async {
             var ok = false
@@ -105,10 +164,7 @@ final class SpeechModels: ObservableObject {
                 p.waitUntilExit()
                 ok = p.terminationStatus == 0
             }
-            onMain { [weak self] in
-                self?.process = nil
-                end(ok)
-            }
+            finish(ok)
         }
     }
 }
@@ -132,12 +188,14 @@ struct SpeechRecognitionSection: View {
         Section(header: FormHeader("Models on this Mac")) {
             if models.available {
                 if models.needsRuntime {
-                    Text("On-device speech is not part of this brain. Freefall.dmg includes it; for a source install with Python 3.12 or 3.13, run in the Freefall folder: make app")
+                    Text("On-device speech is not part of this brain. A packaged Kamfall build includes it; for a source install with Python 3.12 or 3.13, run in the Kamfall folder: make app")
                         .font(T.callout).foregroundStyle(P.ink2)
                 }
                 ForEach(LocalSpeechModel.all) { row($0) }
+                Text("Storage used: \(SpeechModels.formatBytes(Double(models.storageBytes)))")
+                    .font(T.caption).foregroundStyle(P.ink3)
             } else {
-                Text("On-device speech needs Python 3.12 or 3.13. Install Python 3.13, delete the .venv folder in the Freefall folder, then run: make app")
+                Text("On-device speech needs Python 3.12 or 3.13. Install Python 3.13, delete the .venv folder in the Kamfall folder, then run: make app")
                     .font(T.callout).foregroundStyle(P.ink2)
             }
         }
@@ -157,6 +215,11 @@ struct SpeechRecognitionSection: View {
                 case .downloading(let p):
                     ProgressView(value: p).frame(width: 110)
                     Text("\(Int(p * 100)) %").font(T.mono.monospacedDigit()).foregroundStyle(P.ink2)
+                    if models.paused {
+                        Button("Resume") { models.resume() }
+                    } else {
+                        Button("Pause") { models.pause() }
+                    }
                     Button("Cancel") { models.cancel() }
                 case .ready:
                     if state.speechModel == m.id { Text("In use").font(T.caption).foregroundStyle(P.landed) }
@@ -168,6 +231,10 @@ struct SpeechRecognitionSection: View {
                 }
             }
             Text(m.note).font(T.callout).foregroundStyle(P.ink2)
+            if case .downloading = models.state(m.id), models.downloadTotal > 0 {
+                Text("\(SpeechModels.formatBytes(models.downloadDone)) of \(SpeechModels.formatBytes(models.downloadTotal)) · \(SpeechModels.formatBytes(models.downloadSpeed))/s · ETA \(SpeechModels.formatETA(models.downloadETA))")
+                    .font(T.caption).foregroundStyle(P.ink3)
+            }
             if case .failed(let why) = models.state(m.id) { Text(why).font(T.callout).foregroundStyle(.red) }
             if let why = models.removalErrors[m.id] { Text(why).font(T.callout).foregroundStyle(.red) }
         }

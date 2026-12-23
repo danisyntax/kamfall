@@ -84,6 +84,7 @@ FREEFALL_ENVS = {
 MAX_CONFIG_BYTES = 1024 * 1024
 CWD_CONFIG = Path("freefall.toml")
 CONFIG_PATHS = [
+    Path.home() / ".config" / "kamfall" / "config.toml",
     Path.home() / ".config" / "freefall" / "config.toml",
     CWD_CONFIG,
 ]
@@ -580,7 +581,14 @@ def load_config(
     --app-provider`): see `_app_provider`."""
     cfg = Config()
     named: set[str] = set()
-    paths = [Path(path).expanduser()] if path is not None else CONFIG_PATHS
+    if path is not None:
+        paths = [Path(path).expanduser()]
+    else:
+        # Migrated Kamfall config wins over the legacy Freefall one; the old
+        # file remains untouched for an existing Freefall install.
+        paths = list(CONFIG_PATHS)
+        if len(paths) >= 2 and paths[0].is_file() and paths[1].name == "config.toml":
+            paths.pop(1)
     for p in paths:
         if not p.is_file():
             if path is None:

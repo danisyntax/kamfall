@@ -633,7 +633,7 @@ import Testing
         }
         #expect(blocker(200, 200) == "Slack")  // Slack's panel is above Mail
         #expect(blocker(300, 300) == "Mail")
-        #expect(blocker(200, 200, pill: [CGRect(x: 190, y: 190, width: 20, height: 20)]) == "Freefall")
+        #expect(blocker(200, 200, pill: [CGRect(x: 190, y: 190, width: 20, height: 20)]) == "Kamfall")
         #expect(blocker(410, 390) == nil)  // a window with no owner name
         for owner in [nil, ""] as [String?] {
             let msg = Executor.offTarget(app: "FixtureApp", blocker: StackedWindow(x: 0, y: 0, w: 1, h: 1, isTarget: false, owner: owner))
@@ -1233,19 +1233,22 @@ import Testing
         ex.axTypeSettleTimeout = 0.02
         ex.axTypeSleep = { _ in }
 
-        // Field already contains "hello"; if AXValue stays "hello!" without adding a second "hello", do not falsely accept.
-        var changed = false
+        // Field already holds exactly "hello": Kamfall skips the duplicate
+        // instead of appending a second copy.
+        var sets = 0
         let field = Executor.AXTextField(
-            readValue: { changed ? "hello!" : "hello" },
+            readValue: { "hello" },
             isSettable: { $0 == kAXValueAttribute },
-            set: { _, _ in changed = true; return true }
+            set: { _, _ in sets += 1; return true }
         )
-        #expect(ex.axType("hello", field: field, planned: []) == nil)
+        let skipped = ex.axType("hello", field: field, planned: [])
+        #expect(skipped?.ok == true && skipped?.via == "ax-unchanged" && sets == 0)
 
-        // When it truly appends a second "hello", accept it.
+        // In a larger value that does not equal the intended text, typing
+        // appends and is confirmed via AXValue.
         var appended = false
         let okField = Executor.AXTextField(
-            readValue: { appended ? "hellohello" : "hello" },
+            readValue: { appended ? "hello hello" : "hello " },
             isSettable: { $0 == kAXValueAttribute },
             set: { _, _ in appended = true; return true }
         )

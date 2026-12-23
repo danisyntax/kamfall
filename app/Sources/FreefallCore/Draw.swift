@@ -164,7 +164,7 @@ public enum DrawParser {
     }
 
     static func secretRefusal(_ shape: DrawShape) -> String {
-        "\(shape.rawValue) text asks for a password or code: Freefall never asks for one on screen"
+        "\(shape.rawValue) text asks for a password or code: Kamfall never asks for one on screen"
     }
 
     /// Icons a drawing may not wear (they would pass a mark off as the system's).
@@ -340,7 +340,12 @@ public enum DrawParser {
             }
         }
         switch shape {
-        case .box, .highlight, .ellipse, .erase where n == 4:
+        case .box, .highlight, .ellipse, .erase:
+            // `where` binds only the final pattern in a multi-pattern case;
+            // check the count for every rectangle shape so nums[0..3] is safe.
+            // `erase @id` (n == 0) was validated above and has no geometry.
+            if shape == .erase && n == 0 { break }
+            guard n == 4 else { throw Failure.bad(needs[shape] ?? "\(verb) needs X Y W H") }
             let (x, y, bw, bh) = (nums[0], nums[1], nums[2], nums[3])
             if !inBounds(x, y) { throw Failure.bad("\(verb) corner \(x),\(y) outside screenshot") }
             if bw <= 0 || bh <= 0 { throw Failure.bad("\(verb) needs positive W H") }

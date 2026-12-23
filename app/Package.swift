@@ -35,49 +35,80 @@ let hasCLTTesting = selectedDeveloperDir() == cltDeveloperDir
 let testSwift: [SwiftSetting] = v5 + (hasCLTTesting
     ? [.unsafeFlags(["-F", cltFrameworks, "-Xfrontend", "-disable-cross-import-overlays"])] : [])
 let testLink: [LinkerSetting] = hasCLTTesting ? [.unsafeFlags(["-F", cltFrameworks, "-Xlinker", "-rpath", "-Xlinker", cltFrameworks])] : []
+// The Command Line Tools toolchain injects search paths under
+// /Library/Developer/CommandLineTools/Developer/... that do not exist on a
+// CLT-only Mac (Apple bug), producing ld search-path warnings on product
+// links. With full Xcode the paths exist; only the CLT fallback silences the
+// product-link linker notices. Target source warnings are never suppressed.
+let cltLinkNoise: [LinkerSetting] = hasCLTTesting ? [.unsafeFlags(["-Xlinker", "-w"])] : []
+
+let coreTarget: Target = .target(
+    name: "FreefallCore",
+    swiftSettings: v5,
+    linkerSettings: cltLinkNoise
+)
+let clientTarget: Target = .target(
+    name: "FreefallClient",
+    dependencies: ["FreefallCore"],
+    swiftSettings: v5,
+    linkerSettings: [
+        .linkedFramework("ScreenCaptureKit"),
+        .linkedFramework("AVFoundation"),
+        .linkedFramework("Speech"),
+        .linkedFramework("ApplicationServices"),
+        .linkedFramework("AppKit"),
+        .linkedFramework("Carbon"),
+        .linkedFramework("CoreAudio"),
+        .linkedFramework("AudioToolbox"),
+        .linkedFramework("ServiceManagement"),
+    ] + cltLinkNoise
+)
+let appTarget: Target = .executableTarget(
+    name: "FreefallApp",
+    dependencies: ["FreefallCore", "FreefallClient"],
+    swiftSettings: v5,
+    linkerSettings: [.linkedFramework("Carbon"), .linkedFramework("Security")] + cltLinkNoise
+)
+let clientCliTarget: Target = .executableTarget(
+    name: "freefall-client",
+    dependencies: ["FreefallCore", "FreefallClient"],
+    swiftSettings: v5,
+    linkerSettings: cltLinkNoise
+)
+let fixtureTarget: Target = .executableTarget(
+    name: "FixtureApp",
+    swiftSettings: v5,
+    linkerSettings: cltLinkNoise
+)
+let appTests: Target = .testTarget(
+    name: "FreefallAppTests",
+    dependencies: ["FreefallApp"],
+    swiftSettings: testSwift,
+    linkerSettings: testLink + cltLinkNoise
+)
+let coreTests: Target = .testTarget(
+    name: "FreefallCoreTests",
+    dependencies: ["FreefallCore"],
+    swiftSettings: testSwift,
+    linkerSettings: testLink + cltLinkNoise
+)
+let clientTests: Target = .testTarget(
+    name: "FreefallClientTests",
+    dependencies: ["FreefallCore", "FreefallClient"],
+    swiftSettings: testSwift,
+    linkerSettings: testLink + cltLinkNoise
+)
 
 let package = Package(
     name: "Freefall",
     platforms: [.macOS(.v14)],
     products: [
-        .library(name: "FreefallCore", targets: ["FreefallCore"]),
-        .library(name: "FreefallClient", targets: ["FreefallClient"]),
+        // Core/Client are internal SwiftPM targets (linked into the apps and
+        // tests). Not exporting static-library products avoids libtool's
+        // CLT-only -L path warning; the targets are still separate modules.
         .executable(name: "FreefallApp", targets: ["FreefallApp"]),
         .executable(name: "freefall-client", targets: ["freefall-client"]),
         .executable(name: "FixtureApp", targets: ["FixtureApp"]),
     ],
-    targets: [
-        // Pure Foundation: protocol, parser, mapping, event planning, kill switch.
-        .target(name: "FreefallCore", swiftSettings: v5),
-        // macOS frameworks: capture, audio, executor, input tap, overlay, session.
-        .target(
-            name: "FreefallClient",
-            dependencies: ["FreefallCore"],
-            swiftSettings: v5,
-            linkerSettings: [
-                .linkedFramework("ScreenCaptureKit"),
-                .linkedFramework("AVFoundation"),
-                .linkedFramework("Speech"),
-                .linkedFramework("ApplicationServices"),
-                .linkedFramework("AppKit"),
-                .linkedFramework("Carbon"),
-                .linkedFramework("CoreAudio"),
-                .linkedFramework("AudioToolbox"),
-                .linkedFramework("ServiceManagement"),
-            ]
-        ),
-        .executableTarget(
-            name: "FreefallApp",
-            dependencies: ["FreefallCore", "FreefallClient"],
-            swiftSettings: v5,
-            linkerSettings: [.linkedFramework("Carbon"), .linkedFramework("Security")]
-        ),
-        .executableTarget(name: "freefall-client", dependencies: ["FreefallCore", "FreefallClient"], swiftSettings: v5),
-        .executableTarget(name: "FixtureApp", swiftSettings: v5),
-        .testTarget(name: "FreefallAppTests", dependencies: ["FreefallApp"], swiftSettings: testSwift, linkerSettings: testLink),
-        .testTarget(name: "FreefallCoreTests", dependencies: ["FreefallCore"], swiftSettings: testSwift, linkerSettings: testLink),
-        .testTarget(
-            name: "FreefallClientTests", dependencies: ["FreefallCore", "FreefallClient"],
-            swiftSettings: testSwift, linkerSettings: testLink),
-    ]
+    targets: [coreTarget, clientTarget, appTarget, clientCliTarget, fixtureTarget, appTests, coreTests, clientTests]
 )

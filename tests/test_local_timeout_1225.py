@@ -82,6 +82,7 @@ def test_a_local_model_read_timeout_tells_the_linux_client_what_helps(monkeypatc
     async def run():
         async with client("dry-run", platform="linux") as (ws, s):
             s.cfg.provider = "ollama:qwen2.5vl:3b"
+            s.cfg.max_transient_retries = 0
             await send(ws, "input.text.append", text="What app is open on my screen?")
             return await until(ws, "error")
 

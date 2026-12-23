@@ -2413,7 +2413,8 @@ class Brain:
                 if remaining <= 0:
                     raise ProviderError(f"the planner did not answer within {timeout_s:g} s")
                 try:
-                    chunk = await asyncio.wait_for(anext(it), timeout=remaining)
+                    async with asyncio.timeout(remaining):
+                        chunk = await anext(it)
                 except StopAsyncIteration:
                     return
                 except TimeoutError:

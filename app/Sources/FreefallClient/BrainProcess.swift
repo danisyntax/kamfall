@@ -46,19 +46,30 @@ public final class BrainProcess {
 
     public static var defaultLogURL: URL {
         let dir = FileManager.default.urls(for: .libraryDirectory, in: .userDomainMask)[0]
-            .appendingPathComponent("Logs/Freefall")
+            .appendingPathComponent("Logs/Kamfall")
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         return dir.appendingPathComponent("brain.log")
     }
 
-    /// ~/Library/Application Support/Freefall/brain.json, written by `make app`.
+    /// ~/Library/Application Support/Kamfall/brain.json, written by `make app`.
     public static var installURL: URL {
+        FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("Kamfall/brain.json")
+    }
+
+    /// Legacy Freefall install record, read only when Kamfall has none yet
+    /// (non-destructive migration: the Freefall file stays in place).
+    public static var legacyInstallURL: URL {
         FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
             .appendingPathComponent("Freefall/brain.json")
     }
 
     public static func readInstall() -> BrainLaunch.Install? {
-        guard let d = try? Data(contentsOf: installURL) else { return nil }
+        if let d = try? Data(contentsOf: installURL),
+           let install = try? JSONDecoder().decode(BrainLaunch.Install.self, from: d) {
+            return install
+        }
+        guard let d = try? Data(contentsOf: legacyInstallURL) else { return nil }
         return try? JSONDecoder().decode(BrainLaunch.Install.self, from: d)
     }
 
@@ -114,7 +125,7 @@ public final class BrainProcess {
         tokenLock.lock()
         defer { tokenLock.unlock() }
         guard running, let o = owner, o.port != o.requested else { return nil }
-        return "Port \(o.requested) is used by another program (not a Freefall brain), so Freefall's brain "
+        return "Port \(o.requested) is used by another program (not a Kamfall brain), so Kamfall's brain "
             + "listens on \(o.port) this time."
     }
 
@@ -291,11 +302,21 @@ public final class BrainProcess {
 
     func stopNow() {
         guard let p = process else { return }
+        let pid = p.processIdentifier
         if p.isRunning {
-            p.terminate()
+            // The brain calls setsid() when we start it, so its pid is the
+            // process group id: terminate the whole group (brain + children
+            // such as Codex CLI helpers) so nothing is orphaned.
+            if kill(-pid, SIGTERM) != 0 { p.terminate() }
             let deadline = Date().addingTimeInterval(3)
             while p.isRunning, Date() < deadline { Thread.sleep(forTimeInterval: 0.05) }
-            if p.isRunning { kill(p.processIdentifier, SIGKILL) }
+            if p.isRunning {
+                if kill(-pid, SIGKILL) != 0 { kill(pid, SIGKILL) }
+                let hard = Date().addingTimeInterval(1)
+                while p.isRunning, Date() < hard { Thread.sleep(forTimeInterval: 0.02) }
+            } else {
+                kill(-pid, SIGTERM)  // group members may outlive the leader
+            }
         }
         try? stdinPipe?.fileHandleForWriting.close()
         stdinPipe = nil

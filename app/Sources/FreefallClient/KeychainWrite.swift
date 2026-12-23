@@ -10,11 +10,36 @@ public enum KeychainWrite {
 }
 
 /// API keys live in the login Keychain as generic passwords (service
-/// `ai.freefall.app`, account = the env var name). They are never read back
+/// `ai.kamfall.app`, account = the env var name). They are never read back
 /// into the UI, only "Saved in Keychain", and never written to files.
 /// `FREEFALL_KEYCHAIN_SERVICE` points tests at a throwaway service.
 public enum KeychainStore {
-    public static var service = ProcessInfo.processInfo.environment["FREEFALL_KEYCHAIN_SERVICE"] ?? "ai.freefall.app"
+    public static let defaultService = "ai.kamfall.app"
+    public static let legacyService = "ai.freefall.app"
+    public static var service = ProcessInfo.processInfo.environment["FREEFALL_KEYCHAIN_SERVICE"] ?? defaultService
+
+    /// Non-destructive migration from Freefall: copy every saved key into the
+    /// Kamfall Keychain service when it is not there yet. Existing Freefall
+    /// items are left untouched so an installed Freefall keeps working.
+    @discardableResult
+    public static func migrateFromFreefall() -> Int {
+        guard service == defaultService else { return 0 }
+        let q: [String: Any] = [kSecClass as String: kSecClassGenericPassword,
+                                kSecAttrService as String: legacyService,
+                                kSecReturnAttributes as String: true, kSecReturnData as String: true,
+                                kSecMatchLimit as String: kSecMatchLimitAll]
+        var out: CFTypeRef?
+        guard SecItemCopyMatching(q as CFDictionary, &out) == errSecSuccess,
+              let items = out as? [[String: Any]] else { return 0 }
+        var copied = 0
+        for item in items {
+            guard let account = item[kSecAttrAccount as String] as? String,
+                  let data = item[kSecValueData as String] as? Data,
+                  let value = String(data: data, encoding: .utf8), !value.isEmpty else { continue }
+            if !has(account: account), save(value, account: account) { copied += 1 }
+        }
+        return copied
+    }
 
     @discardableResult
     public static func save(_ value: String, account: String) -> Bool {

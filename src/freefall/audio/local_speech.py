@@ -35,14 +35,14 @@ CHUNK = 1 << 20
 
 
 UNSUPPORTED = (
-    "On-device speech needs Python 3.12 or 3.13; Freefall runs on "
-    f"{sys.version_info[0]}.{sys.version_info[1]} here. Install Python 3.13, delete the .venv folder in the Freefall folder, then run: make app"
+    "On-device speech needs Python 3.12 or 3.13; Kamfall runs on "
+    f"{sys.version_info[0]}.{sys.version_info[1]} here. Install Python 3.13, delete the .venv folder in the Kamfall folder, then run: make app"
 )
 
 
 NO_RUNTIME = (
     "On-device speech is not part of this brain (the local-stt extra). Freefall.dmg includes it; "
-    "for a source install with Python 3.12 or 3.13, run in the Freefall folder: make app"
+    "for a source install with Python 3.12 or 3.13, run in the Kamfall folder: make app"
 )
 
 
@@ -187,12 +187,21 @@ def is_local(spec: str) -> bool:
 
 
 def models_root() -> Path:
-    root = os.environ.get("FREEFALL_MODELS_DIR")
+    """User-level model cache. New downloads go under Kamfall; an existing
+    Kamfall model folder is reused in place (non-destructive migration) so
+    installed models keep working without redownloading or deleting Kamfall."""
+    root = os.environ.get("FREEFALL_MODELS_DIR") or os.environ.get("KAMFALL_MODELS_DIR")
     if root:
         return Path(root).expanduser()
     if sys.platform == "darwin":
-        return Path.home() / "Library/Application Support/Freefall/models"
-    return Path.home() / ".freefall/models"
+        new = Path.home() / "Library/Application Support/Kamfall/models"
+        old = Path.home() / "Library/Application Support/Freefall/models"
+    else:
+        new = Path.home() / ".kamfall/models"
+        old = Path.home() / ".freefall/models"
+    if not new.exists() and old.exists():
+        return old
+    return new
 
 
 def model_dir(spec: str) -> Path:
@@ -249,33 +258,134 @@ def installed(spec: str) -> bool:
     )
 
 
+def _partial_dir(folder: Path) -> Path:
+    return folder / ".partial"
+
+
+def _pid_alive(pid: int) -> bool:
+    if pid <= 0:
+        return False
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    except OSError:
+        return False
+    return True
+
+
+def _find_resumable(folder: Path, name: str) -> Path | None:
+    """A partial download left by a process that is no longer running.
+
+    Partials from a live process are ignored so two overlapping installs in
+    one process never append to the same file. After a crash, cancel or a
+    retry in a new process the dead partial is resumed (HTTP Range).
+    """
+    pdir = _partial_dir(folder)
+    if not pdir.is_dir():
+        return None
+    best: Path | None = None
+    best_mtime = -1.0
+    for p in pdir.glob(f"{name}.*.part"):
+        parts = p.name.split(".")
+        try:
+            pid = int(parts[-3])
+        except (ValueError, IndexError):
+            continue
+        if _pid_alive(pid):
+            continue
+        try:
+            if p.stat().st_size > 0 and p.stat().st_mtime > best_mtime:
+                best, best_mtime = p, p.stat().st_mtime
+        except OSError:
+            continue
+    return best
+
+
+def _cleanup_partials(folder: Path, name: str, keep: Path | None = None) -> None:
+    """Remove dead-process partials for `name`; never a live installer's."""
+    pdir = _partial_dir(folder)
+    if not pdir.is_dir():
+        return
+    for p in pdir.glob(f"{name}.*.part"):
+        if p == keep:
+            continue
+        try:
+            pid = int(p.name.split(".")[-3])
+            if _pid_alive(pid):
+                continue
+        except (ValueError, IndexError):
+            pass
+        try:
+            p.unlink()
+        except OSError:
+            pass
+
+
+def storage_bytes(specs: Iterable[str] | None = None) -> int:
+    """Bytes used by downloaded/partial speech models on this Mac."""
+    total = 0
+    for spec in specs if specs is not None else MODELS:
+        folder = model_dir(spec)
+        if not folder.is_dir():
+            continue
+        for root in (folder, _partial_dir(folder)):
+            if not root.is_dir():
+                continue
+            for p in root.rglob("*"):
+                try:
+                    if p.is_file():
+                        total += p.stat().st_size
+                except OSError:
+                    pass
+    return total
+
+
 def install(
     spec: str,
     progress: Callable[[float], None] = lambda _: None,
     *,
     copies: Iterable[Path] | None = None,
     http: httpx.Client | None = None,
+    detail: Callable[[dict[str, float]], None] | None = None,
 ) -> Path:
     """Copy or download the model. A file appears under its name only after
-    its hash matched, so a stopped download never looks installed."""
+    its hash matched, so a stopped download never looks installed.
+
+    Downloads are resumable: a partial left in ``.partial`` by a dead process
+    is continued with an HTTP Range request (verified against the pinned
+    SHA-256 at the end), and a server that ignores Range restarts cleanly.
+    ``detail`` receives done/total/speed/eta updates for progress UIs."""
     model = MODELS[spec]
     folder = model_dir(spec)
     try:
         folder.mkdir(parents=True, exist_ok=True)
     except OSError as exc:
         raise LocalSpeechError(f"Cannot create the speech model folder: {exc.strerror or exc}") from exc
+    pdir = _partial_dir(folder)
+    pdir.mkdir(exist_ok=True)
     total = sum(size for _, size, _ in model.files.values())
     done = 0
     client = http or httpx.Client(follow_redirects=True, timeout=httpx.Timeout(30.0))
+    started = time.monotonic()
+
+    def emit(done_bytes: int, speed: float = 0.0) -> None:
+        if detail is not None:
+            done_bytes = min(done_bytes, total)
+            eta = (total - done_bytes) / speed if speed > 0.01 else 0.0
+            detail({"done": float(done_bytes), "total": float(total), "speed": float(speed), "eta": float(eta)})
+
     try:
         for name, (remote, size, sha) in model.files.items():
             target = folder / name
 
-            # The helper runs within this iteration with these file values.
-            def save(chunks: Iterable[bytes], target=target, size=size, sha=sha, done=done) -> bool:
+            def save(chunks: Iterable[bytes], target=target, size=size, sha=sha, base_done=done) -> bool:
                 digest, got = hashlib.sha256(), 0
-                fd, temp_path = tempfile.mkstemp(prefix=f"{target.name}.", suffix=".part", dir=folder)
+                fd, temp_path = tempfile.mkstemp(prefix=f"{target.name}.", suffix=".part", dir=pdir)
                 part = Path(temp_path)
+                t0 = time.monotonic()
                 try:
                     with os.fdopen(fd, "wb") as f:
                         for chunk in chunks:
@@ -284,10 +394,13 @@ def install(
                                 return False
                             f.write(chunk)
                             digest.update(chunk)
-                            progress(min(1.0, (done + got) / total))
+                            progress(min(1.0, (base_done + got) / total))
+                            elapsed = max(0.001, time.monotonic() - t0)
+                            emit(base_done + got, got / elapsed)
                     if digest.hexdigest() != sha:
                         return False
                     part.replace(target)
+                    _cleanup_partials(folder, name)
                     return True
                 finally:
                     part.unlink(missing_ok=True)
@@ -297,38 +410,102 @@ def install(
                     while chunk := f.read(CHUNK):
                         yield chunk
 
+            def download(remote_name: str, revision: str, size: int, sha: str, base_done: int) -> str:
+                """Returns "ok", "missing" (404) or "bad" (hash/size mismatch)."""
+                part = _find_resumable(folder, name)
+                if part is None:
+                    fd, tmp = tempfile.mkstemp(prefix=f"{name}.{os.getpid()}.", suffix=".part", dir=pdir)
+                    os.close(fd)
+                    part = Path(tmp)
+                    got, digest = 0, hashlib.sha256()
+                else:
+                    got = part.stat().st_size if part.is_file() else 0
+                    digest = hashlib.sha256()
+                    if got:
+                        try:
+                            with part.open("rb") as pf:
+                                while b := pf.read(CHUNK):
+                                    digest.update(b)
+                        except OSError:
+                            got, digest = 0, hashlib.sha256()
+                    if got > size:
+                        part.unlink(missing_ok=True)
+                        got, digest = 0, hashlib.sha256()
+                url = f"https://huggingface.co/{model.repo}/resolve/{revision}/{remote_name}"
+                headers = {"Range": f"bytes={got}-"} if got else {}
+                t0 = time.monotonic()
+                initial = got
+                try:
+                    with client.stream("GET", url, headers=headers) as resp:
+                        if resp.status_code == 404:
+                            if initial == 0:
+                                part.unlink(missing_ok=True)
+                            return "missing"
+                        resp.raise_for_status()
+                        if got and resp.status_code != 206:
+                            got, digest = 0, hashlib.sha256()
+                            initial = 0
+                            mode = "wb"
+                        else:
+                            mode = "ab" if got else "wb"
+                        with part.open(mode) as f:
+                            for chunk in resp.iter_bytes(CHUNK):
+                                got += len(chunk)
+                                if got > size:
+                                    part.unlink(missing_ok=True)
+                                    return "bad"
+                                f.write(chunk)
+                                digest.update(chunk)
+                                progress(min(1.0, (base_done + got) / total))
+                                elapsed = max(0.001, time.monotonic() - t0)
+                                emit(base_done + got, (got - initial) / elapsed)
+                except httpx.HTTPError:
+                    # Keep the partial for the next process to resume.
+                    raise
+                if got != size or digest.hexdigest() != sha:
+                    part.unlink(missing_ok=True)
+                    return "bad"
+                part.replace(target)
+                _cleanup_partials(folder, name)
+                return "ok"
+
             sources = [target, *(d / model.folder / remote for d in (other_copies() if copies is None else copies))]
             gone = 0
             revisions = (model.revision, *model.older)
             try:
                 ok = any(p.is_file() and p.stat().st_size == size and save(read(p)) for p in sources)
                 for revision in () if ok else revisions:
-                    with client.stream(
-                        "GET", f"https://huggingface.co/{model.repo}/resolve/{revision}/{remote}"
-                    ) as resp:
-                        if resp.status_code == 404:
-                            gone += 1
-                            continue
-                        resp.raise_for_status()
-                        if ok := save(resp.iter_bytes(CHUNK)):
-                            break
+                    status = download(remote, revision, size, sha, done)
+                    if status == "missing":
+                        gone += 1
+                        continue
+                    if status == "bad":
+                        continue  # try an older revision (same pinned hashes decide)
+                    ok = status == "ok"
+                    break
             except httpx.HTTPError as exc:
                 raise LocalSpeechError(
                     f"Download failed ({type(exc).__name__}). Check your connection and try again."
                 ) from exc
             if not ok and gone == len(revisions):
                 raise LocalSpeechError(
-                    f"The file {name} of {spec} is no longer where this version of Freefall downloads it from "
-                    "(the model's publisher moved it). Update Freefall, or pick another speech model."
+                    f"The file {name} of {spec} is no longer where this version of Kamfall downloads it from "
+                    "(the model's publisher moved it). Update Kamfall, or pick another speech model."
                 )
             if not ok:
                 raise LocalSpeechError(f"The downloaded file {name} is not the expected one. Try again.")
             done += size
+            emit(done, (done / max(0.001, time.monotonic() - started)))
     except OSError as exc:
         raise LocalSpeechError(f"Cannot save the speech model: {exc.strerror or exc}") from exc
     finally:
         if http is None:
             client.close()
+        try:
+            if pdir.is_dir() and not any(pdir.iterdir()):
+                pdir.rmdir()
+        except OSError:
+            pass
     return folder
 
 

@@ -1,5 +1,5 @@
 #!/bin/sh
-# Build dist/Freefall.dmg: Freefall.app with its brain inside, for a Mac with
+# Build dist/Kamfall.dmg: Kamfall.app with its brain inside, for a Mac with
 # no Command Line Tools, no Python and no clone (macOS 14+, Apple silicon).
 #
 #   scripts/build_dmg.sh             build, sign, and notarize when credentials are set
@@ -16,13 +16,13 @@
 #
 # Without FREEFALL_SIGN_ID the app and DMG are ad-hoc signed and notarization is
 # skipped (said clearly at the end). With FREEFALL_SIGN_ID and only part of the
-# notary key set, the build stops. Output: dist/Freefall.dmg, dist/SHA256SUMS.
+# notary key set, the build stops. Output: dist/Kamfall.dmg, dist/SHA256SUMS.
 # Intermediate files: build/dmg/ (FREEFALL_DMG_WORK to move it).
 set -eu
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 WORK="${FREEFALL_DMG_WORK:-$ROOT/build/dmg}"
 DIST="${FREEFALL_DMG_DIST:-$ROOT/dist}"
-DMG="$DIST/Freefall.dmg"
+DMG="$DIST/Kamfall.dmg"
 CHECK=0
 for arg in "$@"; do
   case "$arg" in
@@ -60,15 +60,15 @@ step "Release plan: $MODE ($WHY)"
 [ "$MODE" != error ] || fail "$WHY"
 
 # ---------------------------------------------------------------- app
-step "Freefall.app (release build)"
+step "Kamfall.app (release build)"
 # Never a local identity in a DMG for other Macs: ad hoc, or FREEFALL_SIGN_ID.
 FREEFALL_CONFIG=release FREEFALL_SIGNING=adhoc FREEFALL_LOCAL_SIGN=0 "$ROOT/app/scripts/bundle.sh"
 mkdir -p "$WORK" "$DIST"
 STAGE="$WORK/stage"
 rm -rf "$STAGE"
 mkdir -p "$STAGE"
-ditto "$ROOT/app/build/Freefall.app" "$STAGE/Freefall.app"
-APP="$STAGE/Freefall.app"
+ditto "$ROOT/app/build/Kamfall.app" "$STAGE/Kamfall.app"
+APP="$STAGE/Kamfall.app"
 # Debug symbols carry this machine's build paths (object files, home folder):
 # strip them before signing. check_dmg.sh greps the result for the build root.
 strip -S "$APP/Contents/MacOS/Freefall"
@@ -105,11 +105,11 @@ if [ "$MODE" = notarize ]; then
 fi
 
 # ---------------------------------------------------------------- dmg
-step "Freefall.dmg"
+step "Kamfall.dmg"
 ROOTDIR="$WORK/dmgroot"
 rm -rf "$ROOTDIR" "$DMG"
 mkdir -p "$ROOTDIR"
-ditto "$APP" "$ROOTDIR/Freefall.app"
+ditto "$APP" "$ROOTDIR/Kamfall.app"
 ln -s /Applications "$ROOTDIR/Applications"
 hdiutil create -quiet -volname Freefall -srcfolder "$ROOTDIR" -fs APFS -format ULMO -ov "$DMG"
 rm -rf "$ROOTDIR"
@@ -124,7 +124,7 @@ if [ "$MODE" = notarize ]; then
   spctl --assess --type open --context context:primary-signature --verbose "$DMG"
 fi
 hdiutil verify -quiet "$DMG"
-( cd "$DIST" && shasum -a 256 Freefall.dmg > SHA256SUMS )
+( cd "$DIST" && shasum -a 256 Kamfall.dmg > SHA256SUMS )
 
 # ---------------------------------------------------------------- done
 END=$(date +%s)

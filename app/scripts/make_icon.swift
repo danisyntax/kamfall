@@ -1,5 +1,5 @@
 #!/usr/bin/env swift
-// Generate Freefall's macOS AppIcon.icns from the brand Drop geometry.
+// Generate Kamfall's macOS AppIcon.icns from the brand Drop geometry.
 // Usage: swift app/scripts/make_icon.swift [output.icns]
 import AppKit
 import CoreGraphics
@@ -65,7 +65,7 @@ func drawIcon(size px: Int) -> NSBitmapImageRep {
     // Stratos midnight gradient background.
     let bgGrad = CGGradient(
         colorsSpace: cs,
-        colors: [color(0x1C233B), color(0x12172A), color(0x0B0E1A)] as CFArray,
+        colors: [color(0x1E293B), color(0x111827), color(0x0B1220)] as CFArray,
         locations: [0.0, 0.55, 1.0]
     )!
     ctx.drawLinearGradient(
@@ -78,7 +78,7 @@ func drawIcon(size px: Int) -> NSBitmapImageRep {
     // Soft warm canopy ambient glow behind the Drop.
     let glowGrad = CGGradient(
         colorsSpace: cs,
-        colors: [color(0xFF6233, alpha: 0.34), color(0xFF6233, alpha: 0.10), color(0xFF6233, alpha: 0.0)] as CFArray,
+        colors: [color(0x38BDF8, alpha: 0.34), color(0x0EA5E9, alpha: 0.12), color(0x0EA5E9, alpha: 0.0)] as CFArray,
         locations: [0.0, 0.45, 1.0]
     )!
     let glowCenter = CGPoint(x: box.midX + box.width * 0.04, y: box.midY + box.height * 0.06)
@@ -97,7 +97,7 @@ func drawIcon(size px: Int) -> NSBitmapImageRep {
     ctx.setLineWidth(max(1.0, s * 0.008))
     ctx.strokePath()
 
-    // Official Freefall DropShape geometry (28x28 box: tip (3,3), tangent (18.43,7.34), circle (16,16) r=9).
+    // Kamfall DropShape geometry (28x28 box: tip (3,3), tangent (18.43,7.34), circle (16,16) r=9).
     let dropBoxSize = box.width * 0.72
     let dropOrigin = CGPoint(
         x: box.midX - dropBoxSize * 0.50,
@@ -119,9 +119,9 @@ func drawIcon(size px: Int) -> NSBitmapImageRep {
 
     // Drop shadow under the Drop mark.
     ctx.saveGState()
-    ctx.setShadow(offset: CGSize(width: 0, height: -s * 0.02), blur: s * 0.045, color: color(0xFF4514, alpha: 0.42))
+    ctx.setShadow(offset: CGSize(width: 0, height: -s * 0.02), blur: s * 0.045, color: color(0x0284C7, alpha: 0.42))
     ctx.addPath(dropPath)
-    ctx.setFillColor(color(0xFF6233))
+    ctx.setFillColor(color(0x0EA5E9))
     ctx.fillPath()
     ctx.restoreGState()
 
@@ -131,7 +131,7 @@ func drawIcon(size px: Int) -> NSBitmapImageRep {
     ctx.clip()
     let dropGrad = CGGradient(
         colorsSpace: cs,
-        colors: [color(0xFF9666), color(0xFF6233), color(0xDF4216)] as CFArray,
+        colors: [color(0xFF9666), color(0x0EA5E9), color(0xDF4216)] as CFArray,
         locations: [0.0, 0.52, 1.0]
     )!
     ctx.drawLinearGradient(

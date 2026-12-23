@@ -13,24 +13,32 @@ public enum Theme {
     }
 
     public enum Palette {
-        public static let canopy = dynamic(0xFF6233, 0xFF7246)
-        public static let canopyHi = dynamic(0xFF8F61, 0xFF9C73)
-        public static let canopyDeep = dynamic(0xE34A1C, 0xF0582B)
-        public static let canopySoft = dynamic(0xFF6233, 0xFF7246, la: 0.12, da: 0.16)
-        public static let sky = dynamic(0x5E9BFF, 0x7EAFFF)
+        // Kamfall sky-blue semantic tokens (Light / Dark).
+        public static let skyPrimary = Color(nsColor: NSColor(hex: 0x38BDF8))
+        public static let skyInteractive = Color(nsColor: NSColor(hex: 0x0EA5E9))
+        public static let skyLight = Color(nsColor: NSColor(hex: 0x7DD3FC))
+        public static let skyDeep = Color(nsColor: NSColor(hex: 0x0284C7))
+        public static let darkBackground = Color(nsColor: NSColor(hex: 0x111827))
+        // Existing semantic names now resolve to the sky-blue system.
+        public static let canopy = dynamic(0x0EA5E9, 0x38BDF8)
+        public static let canopyHi = dynamic(0x7DD3FC, 0x7DD3FC)
+        public static let canopyDeep = dynamic(0x0284C7, 0x0284C7)
+        public static let canopySoft = dynamic(0x38BDF8, 0x38BDF8, la: 0.14, da: 0.18)
+        public static let sky = dynamic(0x38BDF8, 0x38BDF8)
+        // Conventional semantic colours stay for warnings, errors and stop controls.
         public static let hold = dynamic(0xF2A600, 0xFFBB2E)
         public static let holdDeep = dynamic(0xD48A00, 0xE8A010)
         public static let cutaway = dynamic(0xE3365A, 0xFF5577)
         public static let landed = dynamic(0x1FA971, 0x38C98B)
         public static let ink = dynamic(0x15171C, 0xF3F4F7)
-        public static let ink2 = dynamic(0x5A606C, 0xA4A9B5)
+        public static let ink2 = dynamic(0x4B5563, 0xA4A9B5)
         public static let ink3 = dynamic(0x8C919C, 0x6D7380)
         public static let hairline = dynamic(0x15171C, 0xFFFFFF, la: 0.10, da: 0.09)
         public static let hairlineStrong = dynamic(0x15171C, 0xFFFFFF, la: 0.16, da: 0.16)
-        public static let surface = dynamic(0xFFFFFF, 0x1D1F26)
-        public static let surfaceSunken = dynamic(0xF2F3F5, 0x15171C)
-        public static let materialTint = dynamic(0xFFFFFF, 0x1E2028, la: 0.72, da: 0.78)
-        public static let stratos = Color(nsColor: NSColor(hex: 0x0E1222))
+        public static let surface = dynamic(0xFFFFFF, 0x111827)
+        public static let surfaceSunken = dynamic(0xF1F5F9, 0x0B1220)
+        public static let materialTint = dynamic(0xFFFFFF, 0x111827, la: 0.72, da: 0.78)
+        public static let stratos = Color(nsColor: NSColor(hex: 0x111827))
     }
 
     public enum Gradient {
@@ -44,9 +52,10 @@ public enum Theme {
         public static func body(for s: BuddyState) -> LinearGradient {
             LinearGradient(colors: colors(for: s), startPoint: .topLeading, endPoint: .bottomTrailing)
         }
-        /// Altitude: high (cool) to horizon (warm), for onboarding art.
+        /// Sky altitude: deep blue above to light sky at the horizon.
         public static let altitude = LinearGradient(
-            colors: [Color(nsColor: NSColor(hex: 0x8DB3EC)), Color(nsColor: NSColor(hex: 0xC9D3EA)), Color(nsColor: NSColor(hex: 0xF6C9A8)), Color(nsColor: NSColor(hex: 0xF4A27C))],
+            colors: [Color(nsColor: NSColor(hex: 0x0284C7)), Color(nsColor: NSColor(hex: 0x0EA5E9)),
+                     Color(nsColor: NSColor(hex: 0x38BDF8)), Color(nsColor: NSColor(hex: 0x7DD3FC))],
             startPoint: .top, endPoint: .bottom)
     }
 

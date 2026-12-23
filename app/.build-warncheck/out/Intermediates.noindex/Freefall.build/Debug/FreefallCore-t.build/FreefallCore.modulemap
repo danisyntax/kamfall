@@ -1,4 +1,0 @@
-module FreefallCore {
-header "FreefallCore-Swift.h"
-export *
-}

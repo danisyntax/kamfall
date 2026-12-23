@@ -2,16 +2,18 @@ import FreefallClient
 import FreefallCore
 import SwiftUI
 
-/// Settings: 700 x 520, sidebar + grouped forms.
+/// Settings: resizable sidebar + grouped forms, organised into nine panes.
 struct SettingsView: View {
     enum Pane: String, CaseIterable, Identifiable {
-        case general = "General", voice = "Voice", models = "Models", safety = "Safety", shortcuts = "Shortcuts", privacy = "Privacy", advanced = "Advanced", about = "About"
+        case general = "General", voice = "Voice", models = "Models", automation = "Automation"
+        case safety = "Safety", shortcuts = "Shortcuts", privacy = "Privacy", advanced = "Advanced", about = "About"
         var id: String { rawValue }
         var icon: (String, Color) {
             switch self {
             case .general: return ("gearshape.fill", .gray)
             case .voice: return ("mic.fill", P.canopy)
             case .models: return ("cpu", P.sky)
+            case .automation: return ("play.circle.fill", P.sky)
             case .safety: return ("shield.fill", P.hold)
             case .shortcuts: return ("command", .gray)
             case .privacy: return ("lock.fill", P.landed)
@@ -43,12 +45,13 @@ struct SettingsView: View {
                 }
                 .tag(p)
             }
-            .navigationSplitViewColumnWidth(170)
+            .navigationSplitViewColumnWidth(min: 178, ideal: 190, max: 220)
         } detail: {
             Group {
                 switch pane ?? .general {
                 case .general: general
                 case .models: models
+                case .automation: automation
                 case .safety: safety
                 case .privacy: privacy
                 case .shortcuts: shortcuts
@@ -66,16 +69,52 @@ struct SettingsView: View {
             }
         }
         .tint(P.canopy)
-        .frame(width: 700, height: 520)
+        .frame(minWidth: 760, idealWidth: 860, minHeight: 560, idealHeight: 620)
     }
 
     var general: some View {
         Form {
-            Section(header: FormHeader("Behaviour")) {
-                LabeledContent("Input mode") {
-                    ModeSegments(mode: $state.mode, driveAllowed: state.driveConsent).frame(width: 320)
+            Section(header: FormHeader("Appearance")) {
+                Toggle("Show the buddy", isOn: $state.showBuddy)
+                Toggle("Follow my cursor when idle", isOn: $state.followCursor)
+                Picker("Pointer speed", selection: $state.cursorSpeed) {
+                    Text("Slow").tag(Theme.Buddy.Speed.slow)
+                    Text("Normal").tag(Theme.Buddy.Speed.normal)
+                    Text("Fast").tag(Theme.Buddy.Speed.fast)
                 }
-                VStack(alignment: .leading, spacing: 2) {
+                .pickerStyle(.segmented)
+                .frame(maxWidth: 300)
+            }
+            Section(header: FormHeader("Window & menu bar")) {
+                Toggle("Show the menu-bar extra", isOn: $state.showMenuBarIcon)
+                Toggle(isOn: $state.keepRunningOnClose) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Keep running when the main window closes")
+                        Text("Off by default: closing the window stops automation. On: the menu-bar extra keeps a visible indicator and Esc twice still stops.").font(T.callout).foregroundStyle(P.ink2)
+                    }
+                }
+            }
+            startupSection
+            Section(header: FormHeader("Setup")) {
+                LabeledContent("Onboarding") {
+                    Button("Run onboarding again") { state.runOnboarding() }
+                        .accessibilityHint("Opens the first-run setup from the start. Your settings and consent stay.")
+                }
+            }
+        }
+    }
+
+    var automation: some View {
+        Form {
+            Section(header: FormHeader("Input mode")) {
+                LabeledContent("Mode") {
+                    ModeSegments(mode: $state.mode, driveAllowed: state.driveConsent)
+                        .frame(minWidth: 240, idealWidth: 310, maxWidth: 360)
+                }
+                Text(state.effectiveMode.note).font(T.callout).foregroundStyle(P.ink2)
+            }
+            Section(header: FormHeader("Speed & responsiveness")) {
+                VStack(alignment: .leading, spacing: 4) {
                     HStack {
                         Text("Speed").accessibilityHidden(true)
                         Spacer()
@@ -84,15 +123,22 @@ struct SettingsView: View {
                             .accessibilityLabel("Speed")
                         Text("Fast").font(T.caption).foregroundStyle(P.ink3)
                     }
-                    Text("Careful waits for the screen to settle after every step.").font(T.callout).foregroundStyle(P.ink2)
+                    Text("Careful waits for the screen to settle after every step. Fast never bypasses verification, cancellation or the safety gate.")
+                        .font(T.callout).foregroundStyle(P.ink2)
                 }
-                Toggle("Show the buddy", isOn: $state.showBuddy)
-                Toggle("Follow my cursor when idle", isOn: $state.followCursor)
+                VStack(alignment: .leading, spacing: 4) {
+                    Picker("Pointer tolerance", selection: $state.pointerTolerance) {
+                        ForEach(PointerTolerance.allCases, id: \.self) { Text($0.title).tag($0) }
+                    }
+                    .pickerStyle(.segmented)
+                    .frame(maxWidth: 320)
+                    Text(state.pointerTolerance.note + " Used in Drive and Dry-run.").font(T.callout).foregroundStyle(P.ink2)
+                }
             }
             Section(header: FormHeader("Drawing on screen")) {
                 Toggle(isOn: $state.drawingOn) {
                     VStack(alignment: .leading, spacing: 2) {
-                        Text("Let Freefall draw on my screen")
+                        Text("Let Kamfall draw on my screen")
                         Text("Boxes, arrows, numbered steps, notes and written answers. Esc clears them; click one to dismiss it.")
                             .font(T.callout).foregroundStyle(P.ink2)
                     }
@@ -104,21 +150,6 @@ struct SettingsView: View {
                             .font(T.callout).foregroundStyle(P.ink2)
                     }
                 }
-                Picker("Pointer speed", selection: $state.cursorSpeed) {
-                    Text("Slow").tag(Theme.Buddy.Speed.slow)
-                    Text("Normal").tag(Theme.Buddy.Speed.normal)
-                    Text("Fast").tag(Theme.Buddy.Speed.fast)
-                }
-                .pickerStyle(.segmented)
-            }
-            startupSection
-            safetySection
-            brainSection
-            Section(header: FormHeader("Setup")) {
-                LabeledContent("Onboarding") {
-                    Button("Run onboarding again") { state.runOnboarding() }
-                        .accessibilityHint("Opens the first-run setup from the start. Your settings and consent stay.")
-                }
             }
         }
     }
@@ -128,13 +159,13 @@ struct SettingsView: View {
             Toggle(isOn: $state.confirmRisky) {
                 VStack(alignment: .leading, spacing: 2) {
                     Text("Ask before sending, deleting, paying or entering a password")
-                    Text("Off: Freefall asks only before quitting an app or closing a window or tab.").font(T.callout).foregroundStyle(P.ink2)
+                    Text("Off: Kamfall asks only before quitting an app or closing a window or tab.").font(T.callout).foregroundStyle(P.ink2)
                 }
             }
             Stepper(value: $state.countdown, in: 1...10) {
                 VStack(alignment: .leading, spacing: 2) {
                     HStack { Text("Countdown"); Spacer(); Text("\(state.countdown) s").font(T.mono.monospacedDigit()).foregroundStyle(P.ink2) }
-                    Text("How long a confirmation waits. If you don't choose Now, Freefall does not do it.").font(T.callout).foregroundStyle(P.ink2)
+                    Text("How long a confirmation waits. If you don't choose Now, Kamfall does not do it.").font(T.callout).foregroundStyle(P.ink2)
                 }
             }
             Toggle(isOn: $state.driveConsent) {
@@ -144,13 +175,6 @@ struct SettingsView: View {
                 }
             }
             LabeledContent("Stop") { Text("Esc twice, always on").foregroundStyle(P.ink2) }
-            VStack(alignment: .leading, spacing: 4) {
-                Picker("Pointer tolerance", selection: $state.pointerTolerance) {
-                    ForEach(PointerTolerance.allCases, id: \.self) { Text($0.title).tag($0) }
-                }
-                .pickerStyle(.segmented)
-                Text(state.pointerTolerance.note + " Used in Drive and Dry-run.").font(T.callout).foregroundStyle(P.ink2)
-            }
         }
     }
 
@@ -169,7 +193,7 @@ struct SettingsView: View {
             Toggle(isOn: $state.autoStartBrain) {
                 VStack(alignment: .leading, spacing: 2) {
                     Text("Start the brain automatically")
-                    Text("When nothing answers at a local brain URL, Freefall starts one with your model and keys.")
+                    Text("When nothing answers at a local brain URL, Kamfall starts one with your model and keys.")
                         .font(T.callout).foregroundStyle(P.ink2)
                 }
             }
@@ -469,8 +493,8 @@ struct SettingsView: View {
                 }
                 Text(state.sendingText + ".").font(T.callout).foregroundStyle(P.ink2)
                 Text(state.captureMode == .screen
-                     ? "Every window on the display you are using streams to the model while Freefall runs, plus your voice and the text of the app you are using."
-                     : "Only that app's windows are sent; everything else is blacked out, and Freefall reads and acts in that app only.")
+                     ? "Every window on the display you are using streams to the model while Kamfall runs, plus your voice and the text of the app you are using."
+                     : "Only that app's windows are sent; everything else is blacked out, and Kamfall reads and acts in that app only.")
                     .font(T.callout).foregroundStyle(P.ink2)
                 if state.companion.memoryEnabled {
                     Text(state.shownRecipients.isEmpty ? Disclosure.memoryLocal : Disclosure.memorySent)
@@ -482,7 +506,7 @@ struct SettingsView: View {
                 }
             }
             Section(header: FormHeader("What the model sees")) {
-                Toggle("Let the model see Freefall", isOn: $state.letModelSeeFreefall)
+                Toggle("Let the model see Kamfall", isOn: $state.letModelSeeFreefall)
                 Text("Off: the buddy, pills and popover are hidden from screen capture.").font(T.callout).foregroundStyle(P.ink2)
                 Toggle("Hide password managers", isOn: $state.hidePasswordManagers)
                 Text("On: the visible part of 1Password, Bitwarden, KeePassXC, Dashlane, LastPass, Proton Pass, Keychain Access, Passwords and password prompt windows is black in every frame. Browser extension popups are not covered.")
@@ -603,7 +627,7 @@ struct SettingsView: View {
                 })) {
                     ForEach(BrainLaunch.Voice.languages, id: \.code) { Text($0.name).tag($0.code) }
                 }
-                Text("The language you speak. It goes to speech to text and tells the model how to read your request. Applies to the brain Freefall starts.")
+                Text("The language you speak. It goes to speech to text and tells the model how to read your request. Applies to the brain Kamfall starts.")
                     .font(T.callout).foregroundStyle(P.ink2)
             }
             SpeechRecognitionSection(state: state)
@@ -660,7 +684,7 @@ struct SettingsView: View {
 
     var startupSection: some View {
         Section(header: FormHeader("Startup")) {
-            Toggle("Open Freefall at login", isOn: Binding(get: { launchAtLogin }, set: { on in
+            Toggle("Open Kamfall at login", isOn: Binding(get: { launchAtLogin }, set: { on in
                 state.loginItem.set(on)
                 launchAtLogin = state.loginItem.isOn
                 launchNote = state.loginItem.note
@@ -669,7 +693,7 @@ struct SettingsView: View {
             Toggle(isOn: $state.updateDaily) {
                 VStack(alignment: .leading, spacing: 2) {
                     Text("Check for updates once a day")
-                    Text("Asks GitHub for a newer signed release and only tells you; nothing downloads without your OK. Off: Freefall checks only when you pick Check for Updates in the menu-bar icon's right-click menu.")
+                    Text("Asks GitHub for a newer signed release and only tells you; nothing downloads without your OK. Off: Kamfall checks only when you pick Check for Updates in the menu-bar icon's right-click menu.")
                         .font(T.callout).foregroundStyle(P.ink2)
                 }
             }
@@ -714,7 +738,7 @@ struct SettingsView: View {
     /// only while that app is the one Freefall works in or the one in front.
     var appNotesSection: some View {
         Section(header: FormHeader("Notes for one app")) {
-            Text("Instructions the model follows in one app only, such as how to sign emails in your mail app. An app's notes are sent only with requests while that app is the one Freefall works in or the one in front, never for other apps. They never turn confirmations off.")
+            Text("Instructions the model follows in one app only, such as how to sign emails in your mail app. An app's notes are sent only with requests while that app is the one Kamfall works in or the one in front, never for other apps. They never turn confirmations off.")
                 .font(T.callout).foregroundStyle(P.ink2)
             Text(Disclosure.appNotesLine(recipient: state.notesRecipient)).font(T.callout).foregroundStyle(P.ink2)
             if !appNotes.answer.enabled {
@@ -772,8 +796,8 @@ struct SettingsView: View {
                 HStack(spacing: 12) {
                     DropMark(size: 36)
                     VStack(alignment: .leading) {
-                        Text("Freefall").font(T.title)
-                        Text("Version \(Freefall.version). Open source, model-agnostic.").font(T.callout).foregroundStyle(P.ink2)
+                        Text("Kamfall").font(T.title)
+                        Text("Version \(Freefall.version). Local-first, model-agnostic. Based on Freefall (MIT).").font(T.callout).foregroundStyle(P.ink2)
                     }
                 }
             }

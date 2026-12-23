@@ -104,7 +104,7 @@ public final class Executor {
     static func clickStack(_ info: [[String: Any]], target pid: pid_t, own: pid_t,
                            ownClickThrough: Set<Int>, ownTakingClicks: [CGRect]) -> [StackedWindow] {
         var out = ownTakingClicks.map {
-            StackedWindow(x: Double($0.minX), y: Double($0.minY), w: Double($0.width), h: Double($0.height), isTarget: false, owner: "Freefall")
+            StackedWindow(x: Double($0.minX), y: Double($0.minY), w: Double($0.width), h: Double($0.height), isTarget: false, owner: "Kamfall")
         }
         for w in info {
             guard let b = w[kCGWindowBounds as String] as? [String: CGFloat] else { continue }
@@ -283,10 +283,8 @@ public final class Executor {
         }
         // Verified text entry before keyboard input: if AX confirms the
         // focused field already holds exactly this text, skip the duplicate.
-        if case .type(let text) = cmd, mode == .background || mode == .drive, !text.isEmpty {
-            let pid: pid_t? = mode == .drive
-                ? (targetApp.flatMap { Apps.find($0)?.processIdentifier } ?? frontmostPID())
-                : targetPID(at: nil)
+        if case .type(let text) = cmd, mode == .background, !text.isEmpty {
+            let pid: pid_t? = targetPID(at: nil)
             if let pid, let f = AXNode.application(pid: pid).focused,
                TypingGuard.focusIsText(role: f.role), !f.isSecure,
                let value = f.value, TypingGuard.alreadyPresent(existing: value, intended: text) {

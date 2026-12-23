@@ -206,3 +206,23 @@ def test_missing_base_url_for_generic_compatible_is_clear():
     p = OpenCodeProvider("m", None, "", vendor="opencode-compatible")
     with pytest.raises(ProviderError, match="no base URL"):
         _drain(p)
+
+
+def test_create_forwards_config_timeouts_effort_headers_and_streaming(monkeypatch):
+    cfg = Config()
+    cfg.base_urls["opencode-compatible"] = "http://127.0.0.1:4096/v1"
+    cfg.reasoning_effort = "high"
+    cfg.model_timeout_s = 90.0
+    cfg.connect_timeout_s = 7.0
+    cfg.max_output_tokens = 1234
+    cfg.provider_streaming = False
+    cfg.custom_headers = {"opencode-compatible": {"X-Trace": "t1"}}
+    p = get_provider("opencode-compatible:glm-5.3", cfg)
+    assert p.base_url == "http://127.0.0.1:4096/v1"
+    assert p.reasoning_effort == "high"
+    assert p.request_timeout_s == 90.0 and p.connect_timeout_s == 7.0
+    assert p.max_output_tokens == 1234 and p.streaming is False
+    assert p.headers()["x-trace"] == "t1"
+    payload = p.payload([Message("user", "hi")], [], 500)
+    assert payload["stream"] is False and payload["max_tokens"] == 1234
+    assert payload["reasoning_effort"] == "high"

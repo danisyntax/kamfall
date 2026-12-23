@@ -18,11 +18,12 @@ import SwiftUI
 //                                     every onboarding screen to PNG (ImageRenderer, light
 //                                     and dark); needs no visible screen
 
-final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
+final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSWindowDelegate {
     let state = AppState.shared
     var statusItem: NSStatusItem?
     let popover = NSPopover()
     var windows: [String: NSWindow] = [:]
+    var mainWindow: NSWindow?
     var hotkey: Hotkey?
     var stopHotkey: Hotkey?
     var openHotkey: Hotkey?
@@ -34,20 +35,37 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     var updates: UpdateController?
     let updateItem = NSMenuItem(title: "Check for Updates…", action: nil, keyEquivalent: "")
 
-    /// An accessory app shows no menu bar, but AppKit still finds the editing shortcuts
-    /// (Cmd+V, Cmd+C, Cmd+A, Cmd+Z) through the main menu's key equivalents. Without one,
-    /// nothing sends them to the focused field, so a key could not be pasted.
+    /// Standard macOS main menu: App (About, Settings Cmd+, Quit Cmd+Q), File
+    /// (Close Window Cmd+W, New Task Cmd+N), Edit, View, Window and Help.
     func installMenu() {
         let main = NSMenu()
         let appItem = NSMenuItem()
-        let appMenu = NSMenu()
+        let appMenu = NSMenu(title: "Kamfall")
+        appMenu.addItem(withTitle: "About Kamfall", action: #selector(showAbout), keyEquivalent: "")
         updateItem.target = updates
         updateItem.action = #selector(UpdateController.menuAction)
         appMenu.addItem(updateItem)
         appMenu.addItem(.separator())
-        appMenu.addItem(withTitle: "Quit Freefall", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+        let settings = NSMenuItem(title: "Settings…", action: #selector(openSettingsWindow), keyEquivalent: ",")
+        settings.target = self
+        appMenu.addItem(settings)
+        appMenu.addItem(.separator())
+        appMenu.addItem(withTitle: "Hide Kamfall", action: #selector(NSApplication.hide(_:)), keyEquivalent: "h")
+        appMenu.addItem(.separator())
+        appMenu.addItem(withTitle: "Quit Kamfall", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
         appItem.submenu = appMenu
         main.addItem(appItem)
+
+        let fileItem = NSMenuItem()
+        let file = NSMenu(title: "File")
+        let newTask = NSMenuItem(title: "New Task", action: #selector(showMainWindowAction), keyEquivalent: "n")
+        newTask.target = self
+        file.addItem(newTask)
+        let close = NSMenuItem(title: "Close Window", action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")
+        file.addItem(close)
+        fileItem.submenu = file
+        main.addItem(fileItem)
+
         let editItem = NSMenuItem()
         let edit = NSMenu(title: "Edit")
         edit.addItem(withTitle: "Undo", action: Selector(("undo:")), keyEquivalent: "z")
@@ -59,7 +77,36 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         edit.addItem(withTitle: "Select All", action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
         editItem.submenu = edit
         main.addItem(editItem)
+
+        let viewItem = NSMenuItem()
+        let view = NSMenu(title: "View")
+        let box = NSMenuItem(title: "Open Command Box", action: #selector(openCommandBoxAction), keyEquivalent: "k")
+        box.target = self
+        view.addItem(box)
+        view.addItem(withTitle: "Show History", action: #selector(showHistoryAction), keyEquivalent: "")
+        viewItem.submenu = view
+        main.addItem(viewItem)
+
+        let windowItem = NSMenuItem()
+        let window = NSMenu(title: "Window")
+        window.addItem(withTitle: "Minimize", action: #selector(NSWindow.performMiniaturize(_:)), keyEquivalent: "m")
+        window.addItem(withTitle: "Zoom", action: #selector(NSWindow.performZoom(_:)), keyEquivalent: "")
+        window.addItem(withTitle: "Main Window", action: #selector(showMainWindowAction), keyEquivalent: "0")
+        windowItem.submenu = window
+        main.addItem(windowItem)
+        NSApp.windowsMenu = window
         NSApp.mainMenu = main
+    }
+
+    @objc func showMainWindowAction() { showMainWindow() }
+    @objc func openCommandBoxAction() { openCommandBox() }
+    @objc func showHistoryAction() { show("history") }
+    @objc func showAbout() {
+        NSApp.orderFrontStandardAboutPanel(options: [
+            .applicationName: "Kamfall",
+            .applicationVersion: Freefall.version,
+            .credits: NSAttributedString(string: "Local-first computer-use assistant.\nBuilt on the open-source Kamfall project (MIT License)."),
+        ])
     }
 
     func applicationDidFinishLaunching(_ n: Notification) {
@@ -67,6 +114,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         try? FileManager.default.createDirectory(at: UpdateController.profile, withIntermediateDirectories: true)
         SecureFieldMask.manualStateFile = UpdateController.profile.appendingPathComponent("manual-accessibility.json")
         SecureFieldMask.restoreAfterCrash()
+        KeychainStore.migrateFromFreefall()  // copy old Freefall keys without removing them
         let u = UpdateController(state: state)
         u.changed = { [weak self] in self?.refreshUpdateItem() }
         state.openUpdate = { [weak self, weak u] in
@@ -76,13 +124,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         updates = u
         installMenu()
         u.start()
-        let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
-        item.button?.image = StatusIcon.image(running: false)
-        item.button?.target = self
-        item.button?.action = #selector(togglePopover)
-        item.button?.sendAction(on: [.leftMouseUp, .rightMouseUp])
-        item.button?.setAccessibilityLabel("Freefall")
-        statusItem = item
+        installStatusItem()
+        state.menuBarIconChanged = { [weak self] in self?.installStatusItem() }
+        state.openCommandBox = { [weak self] in self?.openCommandBox() }
 
         popover.behavior = .transient
         popover.delegate = self
@@ -109,6 +153,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         // or without a key is offered the ChatGPT plan without opening Settings.
         // A provider the user never chose is the first model that works here
         // (ModelChoice.firstWorking); the slow checks finish before connecting.
+        showMainWindow()
         if !state.onboarded {
             state.pickFirstModel {}
             show("onboarding")
@@ -121,6 +166,52 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         }
     }
 
+    /// Optional menu-bar extra (the app is a regular Dock app, never menu-bar only).
+    func installStatusItem() {
+        if let existing = statusItem {
+            NSStatusBar.system.removeStatusItem(existing)
+            statusItem = nil
+        }
+        guard state.showMenuBarIcon else { return }
+        let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
+        item.button?.image = StatusIcon.image(running: false)
+        item.button?.target = self
+        item.button?.action = #selector(togglePopover)
+        item.button?.sendAction(on: [.leftMouseUp, .rightMouseUp])
+        item.button?.setAccessibilityLabel("Kamfall")
+        statusItem = item
+        refreshIndicator()
+    }
+
+    /// The dedicated main window (created on launch and reopened from the Dock).
+    func showMainWindow() {
+        if let w = mainWindow {
+            w.makeKeyAndOrderFront(nil)
+            NSApp.activate(ignoringOtherApps: true)
+            return
+        }
+        let w = AppWindows.makeMain(state: state, openSettings: { [weak self] in self?.show("settings") },
+                                    openHistory: { [weak self] in self?.show("history") })
+        w.delegate = self
+        w.isReleasedWhenClosed = false
+        mainWindow = w
+        w.center()
+        w.makeKeyAndOrderFront(nil)
+        NSApp.activate(ignoringOtherApps: true)
+    }
+
+    /// Closing the main window stops active automation by default; an explicit
+    /// opt-in keeps it running with a persistent visible menu-bar indicator.
+    func windowWillClose(_ notification: Notification) {
+        guard let w = notification.object as? NSWindow, w === mainWindow else { return }
+        if !state.keepRunningOnClose {
+            state.stopAutomation()
+        }
+        refreshIndicator()
+    }
+
+    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
+
     /// Settings > General > Run onboarding again: a fresh flow from the welcome.
     /// The consent already given stays; the disclosure page asks again only for a new company.
     func rerunOnboarding() {
@@ -130,10 +221,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         show("onboarding")
     }
 
-    /// Opening Freefall again (Dock, Finder, Spotlight) opens the command box,
-    /// so it is reachable even when the menu-bar icon hides behind the notch.
+    /// Opening Kamfall again (Dock, Finder, Spotlight) reopens the main window.
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
-        if !state.onboarded { show("onboarding") } else { openCommandBox() }
+        if !state.onboarded { show("onboarding") } else { showMainWindow() }
         return false
     }
 
@@ -243,22 +333,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         host.view.setFrameSize(host.preferredContentSize)  // placed from its real size, as the popover
         let p = NSPanel(contentViewController: host)
         p.styleMask = [.titled, .closable, .fullSizeContentView]
-        p.title = "Freefall"
+        p.title = "Kamfall"
         p.titleVisibility = .hidden
         p.titlebarAppearsTransparent = true
         p.level = .floating
         p.hidesOnDeactivate = false
         p.isReleasedWhenClosed = false
         p.collectionBehavior = [.moveToActiveSpace, .fullScreenAuxiliary]
-        p.setAccessibilityLabel("Freefall command box")
+        p.setAccessibilityLabel("Kamfall command box")
         p.setFrameOrigin(CommandBox.floatingOrigin(size: p.frame.size, visibleFrame: screen.visibleFrame))
         stopPanelWatch()
+        let fallbackVisible = screen.visibleFrame  // CGRect is Sendable; NSScreen is not
         let center = NotificationCenter.default
         panelWatch = [
             center.addObserver(forName: NSWindow.didResizeNotification, object: p, queue: .main) { [weak p] _ in
                 MainActor.assumeIsolated {
                     guard let p else { return }
-                    let inside = CommandBox.clamped(p.frame, to: (p.screen ?? screen).visibleFrame)
+                    let inside = CommandBox.clamped(p.frame, to: p.screen?.visibleFrame ?? fallbackVisible)
                     if inside != p.frame { p.setFrame(inside, display: true) }
                 }
             },
@@ -320,9 +411,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     }
 
     func applicationWillTerminate(_ n: Notification) {
+        state.stopAutomation()  // releases held input, stops mic/overlays, cancels plan
         state.session?.close()
         state.cancelChatGPTSignIn?()  // a `codex login` still waiting stops with the app
-        state.brain.stop()  // only stops a brain this app started
+        state.brain.stop()  // terminates the brain child process group (no orphans)
         SecureFieldMask.restoreManualAccessibility()  // Electron apps and browsers go back as they were
     }
 
@@ -339,13 +431,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
             b.imagePosition = .imageLeading
             b.title = " " + state.menuBarTitle
             b.toolTip = "\(state.sendingText). Hold \(state.companion.talk.display) to talk."
-            b.setAccessibilityLabel("Freefall\(word). \(state.sendingText)")
+            b.setAccessibilityLabel("Kamfall\(word). \(state.sendingText)")
         } else {
             item.length = NSStatusItem.squareLength
             b.title = ""
             b.imagePosition = .imageOnly
-            b.toolTip = "Freefall: hold \(state.companion.talk.display) to talk. Not sending anything."
-            b.setAccessibilityLabel("Freefall\(word)")
+            b.toolTip = "Kamfall: hold \(state.companion.talk.display) to talk. Not sending anything."
+            b.setAccessibilityLabel("Kamfall\(word)")
         }
     }
 
@@ -375,7 +467,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
             check.isEnabled = u.menuEnabled
             m.addItem(check)
             if let old = u.installer.rollbackVersion {
-                let back = NSMenuItem(title: "Go back to Freefall \(old)…", action: #selector(UpdateController.rollbackAction),
+                let back = NSMenuItem(title: "Go back to Kamfall \(old)…", action: #selector(UpdateController.rollbackAction),
                                       keyEquivalent: "")
                 back.target = u
                 m.addItem(back)
@@ -385,7 +477,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         let settings = NSMenuItem(title: "Settings…", action: #selector(openSettingsWindow), keyEquivalent: ",")
         settings.target = self
         m.addItem(settings)
-        m.addItem(withTitle: "Quit Freefall", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+        m.addItem(withTitle: "Quit Kamfall", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
         return m
     }
 
@@ -418,10 +510,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
 }
 
 enum AppWindows {
+    static func makeMain(state: AppState, openSettings: @escaping () -> Void,
+                         openHistory: @escaping () -> Void) -> NSWindow {
+        let host = NSHostingController(rootView: MainWindowView(state: state, openSettings: openSettings,
+                                                                openHistory: openHistory))
+        let w = NSWindow(contentViewController: host)
+        w.styleMask = [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView]
+        w.title = "Kamfall"
+        w.titlebarAppearsTransparent = true
+        w.titleVisibility = .hidden
+        w.setContentSize(NSSize(width: 820, height: 640))
+        w.minSize = NSSize(width: 680, height: 520)
+        w.isRestorable = false
+        return w
+    }
+
     static func make(_ name: String, state: AppState, onboardingDone: @escaping () -> Void = {}) -> NSWindow {
         let view: AnyView
         var style: NSWindow.StyleMask = [.titled, .closable, .miniaturizable]
-        var title = "Freefall"
+        var title = "Kamfall"
         switch name {
         case "onboarding":
             // A first run picks up where it left off (a relaunch for Screen
@@ -436,13 +543,15 @@ enum AppWindows {
             view = AnyView(SettingsView(state: state))
             title = "Settings"
             style.insert(.fullSizeContentView)
+            style.insert(.resizable)
         case "history":
             view = AnyView(HistoryView(state: state))
             title = "History"
             style.insert(.fullSizeContentView)
+            style.insert(.resizable)
         case "disclosure":
             view = AnyView(DisclosureView(state: state, done: onboardingDone))
-            title = "What Freefall sends"
+            title = "What Kamfall sends"
         default:
             view = AnyView(PopoverView(state: state).background(.regularMaterial))
         }
@@ -458,12 +567,14 @@ enum AppWindows {
             // Quiet chrome like the mock: no visible title, content runs under the bar.
             w.titleVisibility = .hidden
             w.titlebarAppearsTransparent = true
+            w.minSize = name == "settings" ? NSSize(width: 760, height: 560) : NSSize(width: 660, height: 440)
+            w.setContentSize(name == "settings" ? NSSize(width: 860, height: 620) : NSSize(width: 780, height: 520))
         }
         return w
     }
 }
 
-/// Menu-bar icon: template outline, with an orange dot during tasks or microphone capture.
+/// Menu-bar icon: template outline, with a sky-blue dot during tasks or microphone capture.
 enum StatusIcon {
     static func image(running: Bool) -> NSImage {
         let size = NSSize(width: 18, height: 18)
@@ -480,7 +591,7 @@ enum StatusIcon {
             NSColor.black.setStroke()
             p.stroke()
             if running {
-                NSColor(srgbRed: 1, green: 0.384, blue: 0.2, alpha: 1).setFill()
+                NSColor(srgbRed: 0x38 / 255.0, green: 0xBD / 255.0, blue: 0xF8 / 255.0, alpha: 1).setFill()
                 NSBezierPath(ovalIn: NSRect(x: 13, y: 13, width: 4, height: 4)).fill()
             }
             return true
@@ -542,6 +653,8 @@ if let i = argv.firstIndex(of: "--render-onboarding"), i + 1 < argv.count {
 } else {
     let delegate = AppDelegate()
     app.delegate = delegate
-    app.setActivationPolicy(.accessory)
+    // Standard macOS desktop app: visible Dock icon, Cmd+Tab, menu bar. The
+    // menu-bar extra is optional (not menu-bar-only).
+    app.setActivationPolicy(.regular)
     withExtendedLifetime(delegate) { app.run() }
 }

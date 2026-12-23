@@ -134,7 +134,7 @@ def test_tampered_manifest_refused(gh, feed_dir, key):
     d = release(feed_dir, "0.3.0", priv)
     m = (d / "freefall-update.json").read_bytes()
     (d / "freefall-update.json").write_bytes(m.replace(hashlib.sha256(DMG).hexdigest().encode(), b"0" * 64))
-    with pytest.raises(UpdateError, match="not signed by Freefall"):
+    with pytest.raises(UpdateError, match="not signed by Kamfall"):
         update.check("0.2.0", "macos-arm64", feed(gh, keys))
 
 
@@ -144,7 +144,7 @@ def test_wrong_key_refused(gh, feed_dir, key, tmp_path):
     other = tmp_path / "other.json"
     other.write_text(keys_json(other_pub))
     release(feed_dir, "0.3.0", priv)
-    with pytest.raises(UpdateError, match="not signed by Freefall"):
+    with pytest.raises(UpdateError, match="not signed by Kamfall"):
         update.check("0.2.0", "macos-arm64", feed(gh, other))
 
 
@@ -294,7 +294,7 @@ def test_requests_carry_no_cookies_auth_or_body(gh, feed_dir, key, tmp_path, mon
     for method, _path, headers, body in gh.requests:
         assert method == "GET" and body == 0
         assert {h.lower() for h in headers} == {"host", "accept", "user-agent"}, headers
-        assert headers["User-Agent"] == "Freefall-update-check"
+        assert headers["User-Agent"] == "Kamfall-update-check"
     assert gh.requests[0][1] == f"/api/repos/{update.FEED_REPO}/releases?per_page=20"
 
 
@@ -375,7 +375,7 @@ def test_download_reports_a_unicode_path_once(monkeypatch, encoding, as_json):
         assert json.loads(output) == result
     else:
         shown = path.replace("李", r"\u674e") if encoding == "cp1252" else path
-        assert output.splitlines() == [f"Freefall 0.3.0 downloaded and verified: {shown}"]
+        assert output.splitlines() == [f"Kamfall 0.3.0 downloaded and verified: {shown}"]
 
 
 def test_update_failure_keeps_its_exit_code_on_a_windows_pipe(monkeypatch):

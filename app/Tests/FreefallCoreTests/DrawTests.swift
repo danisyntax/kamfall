@@ -40,6 +40,19 @@ import Testing
         #expect(CommandParser.parse("box #7")?.command?.element == 7)
     }
 
+    @Test func rectangleShapesRequireFourNumbersAndStayInBounds() {
+        // Regression: `where n == 4` used to bind only `.erase`, so malformed
+        // box/highlight/ellipse lines reached nums[0...3] unchecked.
+        for line in ["box 1 2 3", "highlight 1 2", "ellipse 1 2 3", "erase 1 2 3"] {
+            #expect(spec(line) == nil, "\(line) should be rejected")
+            #expect(rejected(line) != nil, "\(line) should explain the error")
+        }
+        #expect(rejected("box 100 100 50 50")?.contains("outside screenshot") == true)
+        #expect(rejected("erase 100 100 50 50")?.contains("outside screenshot") == true)
+        #expect(spec("box 10 10 20 20") != nil)
+        #expect(spec("erase 10 10 20 20") != nil)
+    }
+
     /// Mirrors test_draw.py: links become plain text, no secret asks, no system marks.
     @Test func linksBecomePlainText() {
         #expect(spec("answer \"Open [the docs](https://evil.example/x) or <https://evil.example/y> now\"")?.text

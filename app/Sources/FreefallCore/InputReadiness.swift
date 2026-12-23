@@ -65,10 +65,10 @@ public enum InputReadiness {
     static let settings = "System Settings > Privacy & Security"
 
     public static func screenRecording() -> Problem {
-        Problem(id: "screen-recording", short: "Allow Screen Recording for Freefall",
-                full: "Freefall cannot see the screen: Screen Recording is off for Freefall. Open \(settings) > "
-                    + "Screen & System Audio Recording, turn on Freefall (not your terminal), then quit and reopen Freefall. "
-                    + "If it is already on, remove Freefall with - and add this copy with +.")
+        Problem(id: "screen-recording", short: "Allow Screen Recording for Kamfall",
+                full: "Kamfall cannot see the screen: Screen Recording is off for Kamfall. Open \(settings) > "
+                    + "Screen & System Audio Recording, turn on Kamfall (not your terminal), then quit and reopen Kamfall. "
+                    + "If it is already on, remove Kamfall with - and add this copy with +.")
     }
 
     /// Settings note for a switch that is on in System Settings but does not
@@ -79,17 +79,17 @@ public enum InputReadiness {
         if !p.screenRecordingWorks { off.append("Screen Recording") }
         if !p.accessibility { off.append(controlName) }
         guard !off.isEmpty else { return nil }
-        return "Already on for Freefall in System Settings? macOS can keep the entry of an older copy after an "
-            + "update or a rebuild. In \(off.joined(separator: " and ")), select Freefall, remove it with -, "
-            + "add this copy with +, then quit and reopen Freefall."
+        return "Already on for Kamfall in System Settings? macOS can keep the entry of an older copy after an "
+            + "update or a rebuild. In \(off.joined(separator: " and ")), select Kamfall, remove it with -, "
+            + "add this copy with +, then quit and reopen Kamfall."
     }
 
     public static func accessibility(controlName: String = ControlPermission.name()) -> Problem {
         Problem(id: "accessibility",
-                short: controlName == "Accessibility" ? "Allow Accessibility for Freefall" : "Allow Freefall in Protection Override",
-                full: "Freefall cannot read or use other apps: \(controlName) is off for Freefall, so no screen is sent "
-                    + "and nothing is clicked or typed. Open \(settings) > \(controlName), turn on Freefall "
-                    + "(not your terminal). If it is already on, turn it off and on again, or remove Freefall with - "
+                short: controlName == "Accessibility" ? "Allow Accessibility for Kamfall" : "Allow Kamfall in Protection Override",
+                full: "Kamfall cannot read or use other apps: \(controlName) is off for Kamfall, so no screen is sent "
+                    + "and nothing is clicked or typed. Open \(settings) > \(controlName), turn on Kamfall "
+                    + "(not your terminal). If it is already on, turn it off and on again, or remove Kamfall with - "
                     + "and add this copy with +.")
     }
 
@@ -98,12 +98,12 @@ public enum InputReadiness {
         case .allowed, .notAsked:
             return nil  // not asked yet: starting the mic asks macOS
         case .denied:
-            return Problem(id: "microphone", short: "Allow the microphone for Freefall",
-                           full: "Freefall cannot hear you: the microphone is off for Freefall. Open \(settings) > "
-                               + "Microphone and turn on Freefall, or type your request instead.")
+            return Problem(id: "microphone", short: "Allow the microphone for Kamfall",
+                           full: "Kamfall cannot hear you: the microphone is off for Kamfall. Open \(settings) > "
+                               + "Microphone and turn on Kamfall, or type your request instead.")
         case .restricted:
             return Problem(id: "microphone", short: "The microphone is blocked here",
-                           full: "Freefall cannot hear you: the microphone is restricted on this Mac (by a profile "
+                           full: "Kamfall cannot hear you: the microphone is restricted on this Mac (by a profile "
                                + "or Screen Time). Type your request instead.")
         }
     }
@@ -175,7 +175,7 @@ public enum InputReadiness {
     }
 
     public static func statusURL(home: URL = FileManager.default.homeDirectoryForCurrentUser) -> URL {
-        home.appendingPathComponent("Library/Application Support/Freefall/readiness.json")
+        home.appendingPathComponent("Library/Application Support/Kamfall/readiness.json")
     }
 
     /// Writes the status, readable by this user only. Never throws: a status

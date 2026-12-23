@@ -36,7 +36,7 @@ final class UpdateController: NSObject {
             return URL(fileURLWithPath: p)
         }
         return FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-            .appendingPathComponent("Freefall")
+            .appendingPathComponent("Kamfall")
     }
 
     init(state: AppState, appURL: URL = Bundle.main.bundleURL,
@@ -94,9 +94,9 @@ final class UpdateController: NSObject {
         switch phase {
         case .idle: return "Check for Updates…"
         case .checking: return "Checking for Updates…"
-        case .available(let o): return "Download Freefall \(o.version)…"
-        case .downloading(let o, let pct): return "Downloading Freefall \(o.version)… \(pct)%"
-        case .ready(let o, _): return "Restart to Install Freefall \(o.version)…"
+        case .available(let o): return "Download Kamfall \(o.version)…"
+        case .downloading(let o, let pct): return "Downloading Kamfall \(o.version)… \(pct)%"
+        case .ready(let o, _): return "Restart to Install Kamfall \(o.version)…"
         case .installing: return "Installing…"
         }
     }
@@ -151,7 +151,7 @@ final class UpdateController: NSObject {
         case .notifyOnly:
             if case .available(let o) = outcome {
                 phase = .available(o)
-                state.updateNote = "Freefall \(o.version) is available (you have \(o.current))."
+                state.updateNote = "Kamfall \(o.version) is available (you have \(o.current))."
             }
         case .tellUser(let words):
             switch outcome {
@@ -166,9 +166,9 @@ final class UpdateController: NSObject {
 
     func askToDownload(_ o: UpdateCheck.Offer) {
         state.updateNote = nil
-        let a = alert("Freefall \(o.version) is available (you have \(o.current)). Download?",
+        let a = alert("Kamfall \(o.version) is available (you have \(o.current)). Download?",
                       "\(ByteCountFormatter.string(fromByteCount: o.asset.size, countStyle: .file)) from GitHub. "
-                      + "Freefall checks its signature before anything is installed.",
+                      + "Kamfall checks its signature before anything is installed.",
                       buttons: ["Download", "Later", "Release notes"])
         switch a {
         case .alertFirstButtonReturn: download(o)
@@ -217,7 +217,7 @@ final class UpdateController: NSObject {
     }
 
     func askToRestart(_ o: UpdateCheck.Offer, _ s: UpdateInstaller.Staged) {
-        var info = "Freefall \(o.version) is downloaded and verified. Freefall quits and opens again."
+        var info = "Kamfall \(o.version) is downloaded and verified. Kamfall quits and opens again."
         if let note = s.note { info += "\n\n" + note }
         let a = alert("Ready. Restart and install?", info, buttons: ["Restart", "Later"], safeDefault: 1)
         guard a == .alertFirstButtonReturn else { return }
@@ -230,7 +230,7 @@ final class UpdateController: NSObject {
 
     func install(_ s: UpdateInstaller.Staged) {
         guard !appURL.path.contains("/AppTranslocation/") else {
-            return fail("macOS is running Freefall from a temporary copy. Move Freefall to Applications, open it "
+            return fail("macOS is running Kamfall from a temporary copy. Move Kamfall to Applications, open it "
                         + "from there, then check again.", releases: nil)
         }
         phase = .installing
@@ -269,8 +269,8 @@ final class UpdateController: NSObject {
 
     func askToRollback() {
         guard let old = installer.rollbackVersion else { return }
-        let a = alert("Go back to Freefall \(old)?",
-                      "Freefall \(current)'s brain did not start twice in a row. Going back restores the version you "
+        let a = alert("Go back to Kamfall \(old)?",
+                      "Kamfall \(current)'s brain did not start twice in a row. Going back restores the version you "
                       + "had before the update.", buttons: ["Go back to \(old)", "Keep \(current)"], safeDefault: 1)
         guard a == .alertFirstButtonReturn else { return }
         if case .waitForTask(let why) = UpdateCheck.installGate(taskRunning: taskRunning) { return tell(why, releases: nil) }
@@ -288,7 +288,7 @@ final class UpdateController: NSObject {
     // MARK: - Words
 
     func fail(_ words: String, releases: URL?) {
-        if alert("Freefall could not update", words, buttons: releases == nil ? ["OK"] : ["OK", "View releases"])
+        if alert("Kamfall could not update", words, buttons: releases == nil ? ["OK"] : ["OK", "View releases"])
             == .alertSecondButtonReturn, let releases {
             NSWorkspace.shared.open(releases)
         }

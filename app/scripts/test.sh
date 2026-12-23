@@ -11,7 +11,7 @@
 set -eu
 # Never the real ai.freefall.app Keychain items: a suite that forgets to set
 # KeychainStore.service still reads and writes a throwaway one.
-export FREEFALL_KEYCHAIN_SERVICE="${FREEFALL_KEYCHAIN_SERVICE:-ai.freefall.tests}"
+export FREEFALL_KEYCHAIN_SERVICE="${FREEFALL_KEYCHAIN_SERVICE:-ai.kamfall.tests}"
 cd "$(dirname "$0")/.."
 CLT_FW=/Library/Developer/CommandLineTools/Library/Developer/Frameworks
 CLT_LIB=/Library/Developer/CommandLineTools/Library/Developer/usr/lib
@@ -22,10 +22,11 @@ if [ -d "$CLT_FW/Testing.framework" ] && ! xcrun --show-sdk-platform-path >/dev/
     plugin_args="-Xswiftc -plugin-path -Xswiftc $CLT_PLUGIN"
   fi
   exec swift test \
+    -Xlinker -w \
     -Xswiftc -F -Xswiftc "$CLT_FW" \
     $plugin_args \
     -Xlinker -rpath -Xlinker "$CLT_FW" \
     -Xlinker -rpath -Xlinker "$CLT_LIB" \
     "$@"
 fi
-exec swift test "$@"
+exec swift test -Xlinker -w "$@"

@@ -254,7 +254,7 @@ public final class DrawOverlayController {
 
     /// Frames sent to the model include the drawings (default on).
     public private(set) var visibleToModel = true
-    public static let windowsChanged = Notification.Name("FreefallDrawWindowsChanged")
+    public static let windowsChanged = Notification.Name("KamfallDrawWindowsChanged")
 
     public init(store: DrawingStore = DrawingStore()) { self.store = store }
 
